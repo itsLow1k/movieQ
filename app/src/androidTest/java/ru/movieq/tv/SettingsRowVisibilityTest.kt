@@ -36,6 +36,19 @@ class SettingsRowVisibilityTest {
         assertTrue("Selected row description/padding $row outside $viewport", row.bottom <= viewport.bottom + androidx.compose.ui.unit.Dp(1f))
     }
 
+    @Test fun appUpdateRowIsReachableWithTheRemote() {
+        compose.runOnUiThread { compose.activity.onSettingsRequested() }
+        repeat(5) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.onNodeWithText("Дополнительно").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        val update = compose.onNodeWithText("Проверить обновления на GitHub")
+        update.assertIsDisplayed().assertIsFocused().assertHasClickAction()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Где найти журналы ошибок").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        update.assertIsFocused()
+    }
+
     @Test fun siteLoginFollowsDomainAndTheCheckIsInTheDomainList() {
         compose.runOnUiThread { compose.activity.onSettingsRequested() }
         compose.waitForIdle()

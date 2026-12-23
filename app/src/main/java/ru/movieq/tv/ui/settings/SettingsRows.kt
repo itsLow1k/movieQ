@@ -83,7 +83,7 @@ internal class SettingsRows(
         SettingsSection.TORR_SERVER -> listOf("server", "serverApp", "package", "timeout")
         SettingsSection.SEARCH -> listOf("sort", "results", "posterEnabled", "posterProvider", "posterTmdb", "posterKinopoisk", "history", "queries", "clear", "clearNow", "recent", "files")
         SettingsSection.CURSOR -> listOf("cursorStep", "cursorAcceleration", "cursorSpeed", "cursorDelay", "cursorReset")
-        SettingsSection.ADVANCED -> listOf("logs")
+        SettingsSection.ADVANCED -> listOf("appUpdate", "logs")
         SettingsSection.NETWORK -> listOf("proxyMode", "proxyAddress", "proxyAuth")
     }
 

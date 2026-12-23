@@ -59,6 +59,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import ru.movieq.tv.BuildConfig
 import ru.movieq.tv.config.RuTrackerSite
 import ru.movieq.tv.config.TorrServerDefaults
 import ru.movieq.tv.data.AppPreferences
@@ -123,6 +124,7 @@ class SettingsController(
     private var hdRezkaLoginBrowserOpen by mutableStateOf(false)
     private var closeSettingsAfterHdRezkaLogin = false
     private val posterSection = PosterSettingsSection(activity, scope)
+    private val appUpdate = AppUpdateSettings(activity, scope)
     private var savedInteraction by mutableStateOf(cursorPreferences.ruTrackerInteraction)
     var editedSource by mutableStateOf(viewModel.selectedSource)
         private set
@@ -241,6 +243,7 @@ class SettingsController(
     fun close() = close(restoreMainFocus = true)
 
     private fun close(restoreMainFocus: Boolean) {
+        appUpdate.close()
         sourceDialogs.reset()
         rutorMirrorsOpen = false
         editorRequest = null
@@ -264,6 +267,7 @@ class SettingsController(
     private var editorRequest by mutableStateOf<EditorRequest?>(null)
     fun handleBackPressed() {
         when {
+            appUpdate.close() -> Unit
             rutorMirrorsOpen -> closeRutorMirrors()
             sourceDialogs.closeIfOpen() -> Unit
             editorRequest != null -> editorRequest = null
@@ -456,6 +460,7 @@ class SettingsController(
         }
 
         choiceRequest?.let { SettingsChoiceDialog(it) { choiceRequest = null } }
+        appUpdate.Content()
         editorRequest?.let { request ->
             SettingsEditorDialog(request) {
                 if (editorRequest === request) editorRequest = null
@@ -816,6 +821,10 @@ class SettingsController(
 
     @Composable
     private fun AdvancedSection() {
+        rows.Group("Обновление приложения", "appUpdate") {
+            rows.SettingRow("appUpdate", "Проверить обновления на GitHub", "Версия ${BuildConfig.VERSION_NAME}",
+                onClick = appUpdate::check)
+        }
         rows.Group("Диагностика", "logs") {
             rows.SettingRow("logs", "Где найти журналы ошибок") {
                 choiceRequest = ChoiceRequest("Журналы ошибок", "Android/data/ru.movieq.tv/files/logs/\nerrors.log — текущий журнал\nerrors-prev.log — предыдущий журнал", "close", listOf(Choice("Закрыть", "close")), showCancel = false) { }

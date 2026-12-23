@@ -5,4 +5,5 @@
         name="torrent_cache"
         path="torrents/" />
     <cache-path name="torrserve_install" path="torrserve-install/" />
+    <cache-path name="movieq_update" path="movieq-update/" />
 </paths>
