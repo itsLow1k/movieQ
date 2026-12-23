@@ -23,6 +23,64 @@ class TorrentLibraryStoreTest {
     @get:Rule val temporary = TemporaryFolder()
     private val item = TorrentItem(title = "Film", url = "https://rutracker.org/forum/viewtopic.php?t=1")
 
+    @Test fun launchStatusAndFolderKeepThePayloadAfterRecentEviction() = runBlocking {
+        val preferences = MemoryStore()
+        val directory = temporary.newFolder()
+        val legacy = temporary.newFolder()
+        val library = TorrentLibraryStore(preferences, directory, legacy)
+        val movie = item.copy(searchQuery = "Original", genres = "Драма, Комедия")
+        val magnet = SavedTorrent.Magnet("magnet:?xt=urn:btih:" + "A".repeat(40))
+        val folderId = library.saveFolder(null, "Кино")
+        library.savePreparedTorrentAsync(movie, magnet, WatchStatus.WATCHING)
+        library.toggleFolderMembership(movie, folderId)
+        library.saveFolder(folderId, "Вечер")
+        library.updateRecentLimit(1) { it[RECENT_TORRENT_LIMIT_KEY] = 1 }
+        library.savePreparedTorrentAsync(item.copy(url = "https://rutracker.org/forum/viewtopic.php?t=2"), magnet)
+        library.setWatchStatus(item, WatchStatus.WATCHED)
+        library.clearSearchHistory()
+
+        val reopened = TorrentLibraryStore(preferences, directory, legacy)
+        val saved = reopened.getLibrary()
+        assertEquals(listOf(LibraryFolder(folderId, "Вечер")), saved.folders)
+        val marked = saved.entries.single { it.watchStatus != null }
+        assertEquals(WatchStatus.WATCHED, marked.watchStatus)
+        assertEquals(movie.copy(searchQuery = ""), marked.item)
+        assertEquals(setOf(folderId), marked.folderIds)
+        assertEquals(magnet.value, (reopened.getSavedTorrentAsync(item) as SavedTorrent.Magnet).value)
+
+        reopened.setWatchStatus(item, null)
+        assertEquals(magnet.value, (reopened.getSavedTorrentAsync(item) as SavedTorrent.Magnet).value)
+        reopened.removeFolder(folderId)
+        assertNull(reopened.getSavedTorrentAsync(item))
+        assertEquals(1, reopened.getLibrary().entries.size)
+    }
+
+    @Test fun statusAndFolderMarksUseTheSeriesIdentityAndDoNotCreateRecents() = runBlocking {
+        val library = store(MemoryStore())
+        val first = TorrentItem(title = "Show", url = "https://rezka.example/series/2-show.html",
+            source = TorrentSource.HD_REZKA, episode = LibraryEpisode(1, 1))
+        val second = first.copy(url = "https://mirror.example/series/2-show.html", episode = LibraryEpisode(2, 1))
+        val folderId = library.saveFolder(null, "Сериалы")
+        library.setWatchStatus(first, WatchStatus.WATCHING)
+        library.setTorrentFavoriteAsync(second, true)
+        library.toggleFolderMembership(second, folderId)
+        library.setWatchStatus(second, WatchStatus.WATCHED)
+        library.rememberMetadata(first.copy(genres = "Драма"))
+
+        val entry = library.getLibrary().entries.single()
+        assertNull(entry.item.episode)
+        assertEquals("Драма", entry.item.genres)
+        assertEquals(WatchStatus.WATCHED, entry.watchStatus)
+        assertTrue(entry.favorite)
+        assertEquals(setOf(folderId), entry.folderIds)
+        assertTrue(library.getLaunchedTorrentsAsync().isEmpty())
+
+        library.removeFolder(folderId)
+        assertTrue(library.getLibrary().entries.single().favorite)
+        library.removeTorrentAsync(first)
+        assertTrue(library.getLibrary().entries.isEmpty())
+    }
+
     @Test fun successiveTogglesUseTheStoredFavorite() = runBlocking {
         val store = store(MemoryStore())
 

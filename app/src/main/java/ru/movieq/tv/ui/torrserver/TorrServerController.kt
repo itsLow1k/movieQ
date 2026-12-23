@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import ru.movieq.tv.R
 import ru.movieq.tv.config.TorrServerDefaults
 import ru.movieq.tv.data.SavedTorrent
+import ru.movieq.tv.data.WatchStatus
 import ru.movieq.tv.data.source.rutracker.TorrentMetainfo
 import ru.movieq.tv.data.torrserver.TorrentOpenPreparation
 import ru.movieq.tv.domain.torrserver.TorrServerUseCase
@@ -52,7 +53,7 @@ class TorrServerController(
     private var timeoutJob: Job? = null
     private var openTorrentJob: Job? = null
 
-    fun openTorrent(item: TorrentItem?) {
+    fun openTorrent(item: TorrentItem?, status: WatchStatus? = null) {
         if (addInProgress) {
             Toast.makeText(activity, R.string.toast_torrent_add_already_in_progress, Toast.LENGTH_SHORT).show()
             return
@@ -110,7 +111,7 @@ class TorrServerController(
                 if (openTorrServePlayDialog(torrent, intent, packageName)) {
                     temporary = null
                     try {
-                        viewModel.savePreparedTorrent(torrent, saved)
+                        viewModel.savePreparedTorrent(torrent, saved, status)
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
                         Toast.makeText(activity, "Не удалось обновить историю", Toast.LENGTH_SHORT).show()

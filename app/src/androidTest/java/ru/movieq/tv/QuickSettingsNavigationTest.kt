@@ -175,10 +175,10 @@ class QuickSettingsNavigationTest {
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag("main-help").assertIsFocused()
 
-        val history = compose.onNodeWithText("История и избранное")
+        val history = compose.onNodeWithTag("main-library")
         assertEquals(settings.fetchSemanticsNode().boundsInRoot.top, history.fetchSemanticsNode().boundsInRoot.top, 1f)
         history.performClick()
-        compose.onNodeWithText("Библиотека").assertIsDisplayed()
+        compose.onNode(hasText("Библиотека") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         compose.onNodeWithText("Закрыть").performClick()
         history.assertIsFocused()
     }

@@ -36,15 +36,15 @@ class SearchRepository(private val preferences: AppPreferences) {
     suspend fun getHistoryAsync(): List<String> = preferences.getSearchHistoryAsync()
 
     suspend fun getLaunchedTorrentsAsync(): List<TorrentItem> = preferences.getLaunchedTorrentsAsync()
-    suspend fun getTorrentLibraryAsync() = preferences.getTorrentLibraryAsync()
+    internal suspend fun getLibrary() = preferences.getLibrary()
     internal suspend fun toggleTorrentFavoriteAsync(item: TorrentItem) = preferences.toggleTorrentFavoriteAsync(item)
     suspend fun removeTorrentAsync(item: TorrentItem) = preferences.removeTorrentAsync(item)
 
     suspend fun getSavedTorrentAsync(item: TorrentItem): SavedTorrent? = preferences.getSavedTorrentAsync(item)
     suspend fun getSavedTorrentFileAsync(item: TorrentItem) = preferences.getSavedTorrentFileAsync(item)
 
-    suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent) =
-        preferences.savePreparedTorrentAsync(item, content)
+    suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent, status: WatchStatus? = null) =
+        preferences.savePreparedTorrentAsync(item, content, status)
 
     suspend fun saveQueryAsync(query: String?) {
         preferences.saveSearchQueryAsync(query)

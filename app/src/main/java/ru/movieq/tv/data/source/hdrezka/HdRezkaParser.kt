@@ -9,7 +9,8 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 internal data class HdRezkaTitle(
-    val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrl: HttpUrl? = null
+    val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrl: HttpUrl? = null,
+    val genres: String = ""
 )
 internal data class HdRezkaTranslation(val id: Int, val title: String, val requiresPremium: Boolean = false)
 internal data class HdRezkaEpisode(val season: Int, val number: Int)
@@ -151,7 +152,8 @@ internal object HdRezkaParser {
             }
         val series = init?.groupValues?.get(1)?.let { it == "Series" }
             ?: (title.url.pathSegments.first() == "series" || document.selectFirst(".b-simple_season__item") != null)
-        return HdRezkaDetails(title, id, series, translations,
+        val genres = document.select("[itemprop=genre]").eachText().distinct().joinToString(", ").take(240)
+        return HdRezkaDetails(title.copy(genres = genres.ifBlank { title.genres }), id, series, translations,
             document.selectFirst(".b-post__description_text, [itemprop=description]")?.text().orEmpty().take(1600))
     }
 

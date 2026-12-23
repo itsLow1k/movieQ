@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -47,6 +48,7 @@ import ru.movieq.tv.ui.main.MainScreenView
 import ru.movieq.tv.ui.main.MovieQLaunchPreview
 import ru.movieq.tv.ui.main.VoiceSearchController
 import ru.movieq.tv.ui.search.SearchController
+import ru.movieq.tv.ui.settings.AppUpdateSettings
 import ru.movieq.tv.ui.settings.SettingsController
 import ru.movieq.tv.ui.state.MovieQViewModel
 import ru.movieq.tv.ui.torrserver.TorrServerController
@@ -149,6 +151,7 @@ open class MainActivity : ComponentActivity(),
     private var torrentHandoffPending = false
     private lateinit var webCursorController: WebCursorController
     private var showLaunchPreview by mutableStateOf(false)
+    private val appUpdate by lazy { AppUpdateSettings(this, lifecycleScope) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_MovieQ)
@@ -172,6 +175,12 @@ open class MainActivity : ComponentActivity(),
         intent.removeExtra(SEARCH_QUERY_STATE)
         viewModel.attachScreen()
         showMainScreen()
+        if (!related && savedInstanceState == null) {
+            appUpdate.checkOnLaunch {
+                snapshotFlow { !showLaunchPreview }.first { it }
+                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+            }
+        }
         if (intent.getBooleanExtra(SHOW_ACCOUNT_SETTINGS, false)) {
             intent.removeExtra(SHOW_ACCOUNT_SETTINGS)
             val showServers = intent.getBooleanExtra(SHOW_SOURCE_SERVERS, false)
@@ -320,14 +329,15 @@ open class MainActivity : ComponentActivity(),
                     ru.movieq.tv.ui.main.TorrentCard(item, viewModel::refreshOpenedItems, close = {
                         viewModel.cardItem = null
                         requireRoot().post { restoreBrowseFocus() }
-                    }) {
-                        torrServerController.openTorrent(item)
+                    }) { torrent, status ->
+                        torrServerController.openTorrent(torrent, status)
                         preparingCard = torrServerController.isAddInProgress()
                     }
                 }
                 if (showLaunchPreview) {
                     MovieQLaunchPreview(onFinished = { showLaunchPreview = false })
                 }
+                appUpdate.Content()
             }
         }
 
@@ -387,7 +397,8 @@ open class MainActivity : ComponentActivity(),
             viewModel,
             appContainer.sessionRepository,
             torrServerClient,
-            this
+            this,
+            appUpdate
         )
         scheduleStartupTorrServerCheck()
     }

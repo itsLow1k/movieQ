@@ -2,6 +2,7 @@ package ru.movieq.tv
 
 import android.graphics.Bitmap
 import android.view.KeyEvent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
@@ -10,16 +11,21 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import ru.movieq.tv.data.AppPreferences
+import ru.movieq.tv.data.WatchStatus
 import ru.movieq.tv.data.poster.PosterLoader
 import ru.movieq.tv.data.source.hdrezka.SavedViewing
 import ru.movieq.tv.debug.OfflineSearchDebugActivity
 import ru.movieq.tv.domain.model.*
 import ru.movieq.tv.domain.poster.PosterSettings
 import ru.movieq.tv.ui.main.ContinueWatching
+import ru.movieq.tv.ui.main.TitleActions
 import ru.movieq.tv.ui.main.TorrentCardContent
+import java.util.UUID
 
 class TitleLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<OfflineSearchDebugActivity>()
@@ -58,7 +64,7 @@ class TitleLayoutTest {
             if (withTrailer) compose.runOnIdle { trailer = "https://youtu.be/12345678901" }
             primary.assertIsFocused().assertHeightIsAtLeast(48.dp)
             val bounds = primary.getUnclippedBoundsInRoot()
-            val actions = listOf("избранно", "Искать в другом источнике") +
+            val actions = listOf("избранно", "В библиотеку", "Искать в другом источнике") +
                 (if (withTrailer) listOf("Трейлер") else emptyList()) + "Назад"
             for (name in actions) {
                 press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -77,13 +83,52 @@ class TitleLayoutTest {
             TorrentCardContent(TitleDetails(item, "Фильм", 2024), loader, posterSettings, {}, {}, {})
         }
         compose.onNodeWithText("Открыть в TorrServe").assertIsFocused()
-        repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithTag("related-JacRed").assertIsFocused().assertHeightIsAtLeast(44.dp)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithTag("related-HDRezka").assertIsFocused().assertHeightIsAtLeast(44.dp)
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText("Искать в другом источнике").assertIsFocused()
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun cardCanSaveAndChangeWatchStatusAndFolderWithoutPlayback() {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val film = TorrentItem(title = "Фильм $suffix", url = "https://example.test/films/$suffix.html",
+            source = TorrentSource.HD_REZKA, genres = "Драма")
+        val preferences = AppPreferences(InstrumentationRegistry.getInstrumentation().targetContext)
+        val folder = "Подборка $suffix"
+        val folderId = runBlocking { preferences.saveFolder(null, folder) }
+        var changes by mutableIntStateOf(0)
+        try {
+            show { Column { TitleActions(TitleDetails.from(film)) { changes++ } } }
+            val action = compose.onNodeWithText("В библиотеку")
+            action.performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Смотрю"), 5_000)
+            compose.onNodeWithText("Смотрю").performClick()
+            compose.waitUntil(5_000) { changes == 1 }
+            action.performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Просмотрено"), 5_000)
+            compose.onNodeWithText("Просмотрено").performClick()
+            compose.waitUntil(5_000) { changes == 2 }
+            action.performClick()
+            compose.waitUntilAtLeastOneExists(hasText("В папку «$folder»"), 5_000)
+            compose.onNodeWithText("В папку «$folder»").performClick()
+            compose.waitUntil(5_000) { changes == 3 }
+            runBlocking {
+                val saved = preferences.getTorrentLibraryAsync().single { it.item.url == film.url }
+                assertEquals(WatchStatus.WATCHED, saved.watchStatus)
+                assertEquals(setOf(folderId), saved.folderIds)
+                assertEquals("Драма", saved.item.genres)
+                assertTrue(preferences.getLaunchedTorrentsAsync().none { it.url == film.url })
+            }
+        } finally {
+            runBlocking {
+                preferences.removeTorrentAsync(film)
+                preferences.removeFolder(folderId)
+            }
+        }
     }
 
     @Test fun localArtworkAndProgressKeepTheFeedStable() {

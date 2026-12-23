@@ -25,6 +25,7 @@ import ru.movieq.tv.data.SearchRepository
 import ru.movieq.tv.data.SavedTorrent
 import ru.movieq.tv.data.SessionRepository
 import ru.movieq.tv.data.TorrServerSettingsRepository
+import ru.movieq.tv.data.WatchStatus
 import ru.movieq.tv.data.settings.SearchSettings
 import ru.movieq.tv.data.settings.SourceSearchMode
 import ru.movieq.tv.data.settings.TorrServerSettings
@@ -309,10 +310,10 @@ class MovieQViewModel(
         searchRepository.getSavedTorrentFileAsync(item)
     }
 
-    suspend fun savePreparedTorrent(item: TorrentItem, content: SavedTorrent) {
+    suspend fun savePreparedTorrent(item: TorrentItem, content: SavedTorrent, status: WatchStatus? = null) {
         storageMutex.withLock {
             val retained = withContext(Dispatchers.IO) {
-                searchRepository.savePreparedTorrentAsync(item, content)
+                searchRepository.savePreparedTorrentAsync(item, content, status)
                 searchRepository.getLaunchedTorrentsAsync()
             }
             lastResultsLoaded = true
@@ -322,8 +323,8 @@ class MovieQViewModel(
     }
 
     private suspend fun refreshLibraryState() {
-        val entries = withContext(Dispatchers.IO) { searchRepository.getTorrentLibraryAsync() }
-        _searchState.update { it.copy(library = entries, libraryLoading = false) }
+        val library = withContext(Dispatchers.IO) { searchRepository.getLibrary() }
+        _searchState.update { it.copy(library = library.entries, libraryFolders = library.folders, libraryLoading = false) }
     }
 
     fun refreshTorrentLibrary() {

@@ -1,6 +1,7 @@
 package ru.movieq.tv.data.poster
 
 import ru.movieq.tv.domain.poster.PosterSettings
+import ru.movieq.tv.domain.poster.PosterProvider
 import ru.movieq.tv.domain.poster.PosterQuery
 import ru.movieq.tv.domain.poster.posterDigest
 
@@ -38,6 +39,8 @@ class PosterServices private constructor(context: Context) : PosterLoader {
         compactImage = PosterImageCodec::compact)
     private val repository = PosterRepository(scope, PosterCache(File(context.cacheDir, "posters-v1"),
         legacyTransform = PosterImageCodec::compact), api::fetch)
+    private val tvmaze = PosterRepository(scope, PosterCache(File(context.cacheDir, "tvmaze-posters-v1"),
+        memoryLimit = 128 * 1024, diskLimit = 1024 * 1024), { query, _ -> api.fetchTvmaze(query) })
     val problem = repository.problem
     private val hdRezkaPosters = PosterCache(File(context.cacheDir, "hdrezka-posters-v1"),
         memoryLimit = 256 * 1024, diskLimit = 6 * 1024 * 1024)
@@ -60,7 +63,7 @@ class PosterServices private constructor(context: Context) : PosterLoader {
                 hdRezkaPosters.get(posterDigest(path))?.bytes
             } else {
                 val query = PosterQuery.from(item) ?: return@withContext null
-                repository.load(query, settings, cachedOnly = true)
+                loadArtwork(query, settings, cachedOnly = true)
             }
             try { bytes?.let(::decode) } catch (_: IOException) { null }
         }
@@ -68,8 +71,14 @@ class PosterServices private constructor(context: Context) : PosterLoader {
 
     override suspend fun load(item: TorrentItem, settings: PosterSettings): Bitmap? = withContext(Dispatchers.IO) {
         val query = PosterQuery.from(item) ?: return@withContext null
-        val bytes = repository.load(query, settings) ?: return@withContext null
+        val bytes = loadArtwork(query, settings) ?: return@withContext null
         try { decode(bytes) } catch (_: IOException) { null }
+    }
+
+    private suspend fun loadArtwork(query: PosterQuery, settings: PosterSettings, cachedOnly: Boolean = false): ByteArray? {
+        val primary = repository.load(query, settings, cachedOnly)
+        if (primary != null || !settings.isEnabled || settings.provider != PosterProvider.CINEMETA || !query.series) return primary
+        return tvmaze.load(query, settings, cachedOnly)
     }
 
     internal suspend fun details(item: TorrentItem, settings: PosterSettings): ru.movieq.tv.domain.model.TitleDetails {

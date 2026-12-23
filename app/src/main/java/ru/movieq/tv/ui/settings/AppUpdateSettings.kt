@@ -1,6 +1,7 @@
 package ru.movieq.tv.ui.settings
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -9,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -20,6 +22,7 @@ import ru.movieq.tv.core.logging.AppErrorLogger
 import ru.movieq.tv.data.update.MovieQRelease
 
 internal class AppUpdateSettings(private val activity: Activity, private val scope: CoroutineScope) {
+    private val preferences = activity.getSharedPreferences("movieq_update", Context.MODE_PRIVATE)
     private var dialog by mutableStateOf<ChoiceRequest?>(null)
     private var work: Job? = null
 
@@ -36,18 +39,54 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         return true
     }
 
+    fun dismiss(): Boolean {
+        val request = dialog ?: return false
+        close()
+        request.onCancel()
+        return true
+    }
+
+    fun checkOnLaunch(awaitReady: suspend () -> Unit) {
+        if (activity.packageName != MovieQRelease.PACKAGE || work?.isActive == true || dialog != null) return
+        work = scope.launch {
+            try {
+                val asset = MovieQRelease.check(preferences.getString(DECLINED_VERSION, null)) ?: return@launch
+                awaitReady()
+                if (!activity.isFinishing && !activity.isDestroyed) showUpdate(asset)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppErrorLogger.log("AppUpdateSettings", "Не удалось проверить обновления при запуске", error)
+            }
+        }
+    }
+
     fun check() = runTask("Проверяем обновления…", "Не удалось проверить обновления") {
         val asset = MovieQRelease.check()
-        when {
-            asset == null -> showMessage("Обновлений нет", "На телевизоре установлена актуальная версия movieQ.")
-            activity.packageName != MovieQRelease.PACKAGE -> showMessage(
-                "Доступна версия ${asset.version}",
-                "Обновление с GitHub доступно для обычной сборки movieQ."
-            )
-            else -> showAction("Доступна версия ${asset.version}",
-                "Установлена версия ${BuildConfig.VERSION_NAME}. APK будет загружен с GitHub.",
-                "Скачать") {
-                runTask("Скачиваем movieQ…", "Не удалось скачать обновление") {
+        if (asset == null) showMessage("Обновлений нет", "На телевизоре установлена актуальная версия movieQ.")
+        else showUpdate(asset)
+    }
+
+    private fun showUpdate(asset: MovieQRelease.Asset) {
+        val title = "Доступна версия ${asset.version}"
+        val notes = asset.notes.ifBlank { "Описание изменений отсутствует." }
+        if (activity.packageName != MovieQRelease.PACKAGE) {
+            showMessage(title, "Обновление с GitHub доступно для обычной сборки movieQ.\n\n$notes", descriptionMaxLines = 8)
+            return
+        }
+        val decline = {
+            if (MovieQRelease.isNewerThanDeclined(asset.version, preferences.getString(DECLINED_VERSION, null))) {
+                preferences.edit { putString(DECLINED_VERSION, asset.version) }
+            }
+        }
+        dialog = ChoiceRequest(
+            title, "Установлена версия ${BuildConfig.VERSION_NAME}.\n\n$notes", "download",
+            listOf(Choice("Скачать", "download"), Choice("Пропустить эту версию", "skip")),
+            showCancel = false, descriptionMaxLines = 8, onCancel = decline
+        ) { choice ->
+            when (choice) {
+                "skip" -> decline()
+                "download" -> runTask("Скачиваем movieQ…", "Не удалось скачать обновление") {
                     val apk = MovieQRelease.download(activity, asset)
                     showInstall(apk, asset.version)
                 }
@@ -91,6 +130,7 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
     }
 
     private fun runTask(title: String, errorTitle: String, task: suspend () -> Unit) {
+        work?.cancel()
         showMessage(title, "Подключение к GitHub", button = "Отмена")
         work = scope.launch {
             try {
@@ -106,11 +146,16 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         }
     }
 
-    private fun showMessage(title: String, description: String, button: String = "Закрыть") {
-        dialog = ChoiceRequest(title, description, "close", listOf(Choice(button, "close")), showCancel = false) {}
+    private fun showMessage(title: String, description: String, button: String = "Закрыть", descriptionMaxLines: Int = 3) {
+        dialog = ChoiceRequest(title, description, "close", listOf(Choice(button, "close")),
+            showCancel = false, descriptionMaxLines = descriptionMaxLines) {}
     }
 
     private fun showAction(title: String, description: String, button: String, action: () -> Unit) {
         dialog = ChoiceRequest(title, description, "action", listOf(Choice(button, "action"))) { action() }
+    }
+
+    private companion object {
+        const val DECLINED_VERSION = "declined_version"
     }
 }

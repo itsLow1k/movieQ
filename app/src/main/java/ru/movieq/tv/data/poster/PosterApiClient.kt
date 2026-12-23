@@ -14,6 +14,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import ru.movieq.tv.data.network.ExternalNetwork
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
@@ -32,8 +34,8 @@ internal class PosterApiClient(httpClient: OkHttpClient? = null,
         followRedirects(false).followSslRedirects(false)
         connectTimeout(4, TimeUnit.SECONDS).readTimeout(6, TimeUnit.SECONDS).callTimeout(10, TimeUnit.SECONDS)
     }
-    private val rateMutex = Mutex()
-    private var lastRequestNanos = 0L
+    private val searchThrottle = SearchThrottle(350)
+    private val tvmazeThrottle = SearchThrottle(550)
     private val imageMutex = Mutex()
 
     private fun matchKey(query: PosterQuery, settings: PosterSettings) =
@@ -65,7 +67,7 @@ internal class PosterApiClient(httpClient: OkHttpClient? = null,
         if (settings.provider == PosterProvider.CINEMETA) return fetchCinemeta(query, settings)
         if (settings.provider == PosterProvider.KINOPOISK) {
             suspend fun search(title: String): List<PosterCandidate> {
-                throttle()
+                searchThrottle.awaitSlot()
                 val request = Request.Builder().url("https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword".toHttpUrl().newBuilder()
                     .addQueryParameter("keyword", title).addQueryParameter("page", "1").build())
                     .header("X-API-KEY", settings.credential).header("Accept", "application/json").build()
@@ -77,7 +79,7 @@ internal class PosterApiClient(httpClient: OkHttpClient? = null,
         }
         for (title in query.titles) {
             // At most ~3 search requests/second, including parallel visible rows.
-            throttle()
+            searchThrottle.awaitSlot()
             val request = when (settings.provider) {
                 PosterProvider.OFF, PosterProvider.CINEMETA, PosterProvider.KINOPOISK -> return null
                 PosterProvider.TMDB -> Request.Builder().url("https://api.themoviedb.org/3/search/multi".toHttpUrl().newBuilder()
@@ -99,7 +101,7 @@ internal class PosterApiClient(httpClient: OkHttpClient? = null,
         val titles = query.titles.sortedByDescending { title -> title.any { it in 'A'..'Z' || it in 'a'..'z' } }
         val types = if (query.series) listOf("series", "movie") else listOf("movie", "series")
         for (title in titles) for (type in types) {
-            throttle()
+            searchThrottle.awaitSlot()
             val candidates = CinemetaSource.parse(json(CinemetaSource.request(title, type), CinemetaSource.apiHosts), type)
             val candidate = PosterMatcher.select(query, candidates) ?: continue
             return artwork(query, settings, candidate, CinemetaSource.imageHosts)
@@ -107,10 +109,32 @@ internal class PosterApiClient(httpClient: OkHttpClient? = null,
         return null
     }
 
-    private suspend fun throttle() = rateMutex.withLock {
-        val elapsed = (System.nanoTime() - lastRequestNanos) / 1_000_000
-        if (elapsed < 350) delay(350 - elapsed)
-        lastRequestNanos = System.nanoTime()
+    suspend fun fetchTvmaze(query: PosterQuery): ByteArray? {
+        if (!query.series) return null
+        val titles = query.titles.sortedByDescending { title -> title.any { it in 'A'..'Z' || it in 'a'..'z' } }
+        for (title in titles) {
+            tvmazeThrottle.awaitSlot()
+            val body = read(TvmazeSource.request(title), MAX_JSON)
+            val rows = try {
+                JSONArray(body.toString(Charsets.UTF_8))
+            } catch (_: JSONException) {
+                throw IOException("Invalid TVmaze results")
+            }
+            val candidate = TvmazeSource.match(rows, query) ?: continue
+            image(candidate.url, TvmazeSource.imageHosts)?.let { return it }
+        }
+        return null
+    }
+
+    private class SearchThrottle(private val intervalMillis: Long) {
+        private val mutex = Mutex()
+        private var lastRequestNanos = System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(intervalMillis)
+
+        suspend fun awaitSlot() = mutex.withLock {
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastRequestNanos)
+            if (elapsed < intervalMillis) delay(intervalMillis - elapsed)
+            lastRequestNanos = System.nanoTime()
+        }
     }
 
     private suspend fun json(request: Request, redirectHosts: Set<String> = emptySet()): JSONObject = try {

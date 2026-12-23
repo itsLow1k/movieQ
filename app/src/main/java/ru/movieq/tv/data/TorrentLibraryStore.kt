@@ -15,10 +15,12 @@ import ru.movieq.tv.config.SearchDefaults
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
 import java.io.File
+import java.util.UUID
+import org.json.JSONObject
 
 internal val RECENT_TORRENT_LIMIT_KEY = intPreferencesKey("search_max_launched_items")
 
-/** Keeps the recent/favorite index and on-disk torrent payloads in sync. */
+/** Keeps the library indexes and on-disk torrent payloads in sync. */
 internal class TorrentLibraryStore(
     private val dataStore: DataStore<Preferences>,
     payloadDirectory: File,
@@ -35,7 +37,7 @@ internal class TorrentLibraryStore(
 
     private fun clearSearchHistory(prefs: MutablePreferences) {
         prefs.remove(PREF_SEARCH_HISTORY)
-        for (key in listOf(PREF_LAUNCHED_TORRENTS, PREF_FAVORITE_TORRENTS)) {
+        for (key in libraryKeys(prefs)) {
             val items = TorrentLibraryCodec.decode(prefs[key].orEmpty(), Int.MAX_VALUE)
             if (items.any { it.searchQuery.isNotEmpty() }) {
                 prefs[key] = TorrentLibraryCodec.encode(items.map { it.copy(searchQuery = "") })
@@ -86,22 +88,26 @@ internal class TorrentLibraryStore(
         if (retained.none { torrentHistory.key(it) == torrentHistory.key(item) }) null else torrentHistory.read(item)
     }
 
-    suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent) = torrentHistoryMutex.withLock {
-        saveRecent(item, content)
-    }
+    suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent, status: WatchStatus? = null) =
+        torrentHistoryMutex.withLock {
+            saveRecent(item, content, status)
+        }
 
     suspend fun recordOnlinePlayback(item: TorrentItem) = torrentHistoryMutex.withLock {
         saveRecent(titleEntry(item), content = null)
     }
 
-    private suspend fun saveRecent(item: TorrentItem, content: SavedTorrent?) {
+    private suspend fun saveRecent(item: TorrentItem, content: SavedTorrent?, status: WatchStatus? = null) {
         val prefs = dataStore.data.first()
         val key = torrentHistory.key(item)
-        val items = recentItems(prefs).filterNot { torrentHistory.key(it) == key }
-        val retained = (listOf(item.forStorage(prefs)) + items).take(recentLimit(prefs))
+        val entry = enrichedEntry(prefs, item)
+        val retained = replaceItem(recentItems(prefs), key, entry).take(recentLimit(prefs))
         try {
             if (content != null) torrentHistory.save(item, content)
-            dataStore.edit { it[PREF_LAUNCHED_TORRENTS] = TorrentLibraryCodec.encode(retained) }
+            dataStore.edit {
+                it[PREF_LAUNCHED_TORRENTS] = TorrentLibraryCodec.encode(retained)
+                if (status != null) writeWatchStatus(it, key, entry, status)
+            }
         } finally {
             withContext(NonCancellable) {
                 reconcilePayloads()
@@ -135,19 +141,153 @@ internal class TorrentLibraryStore(
     private suspend fun retainedTorrentItems(): List<TorrentItem> = retainedTorrentItems(dataStore.data.first())
 
     private fun retainedTorrentItems(prefs: Preferences): List<TorrentItem> =
-        (recentItems(prefs) + favoriteItems(prefs)).distinctBy(torrentHistory::key)
+        (recentItems(prefs) + favoriteItems(prefs) + membershipKeys(prefs).flatMap { libraryItems(prefs, it) })
+            .distinctBy(torrentHistory::key)
 
-    suspend fun getTorrentLibraryAsync(): List<TorrentLibraryEntry> = torrentHistoryMutex.withLock {
+    suspend fun getTorrentLibraryAsync(): List<TorrentLibraryEntry> = getLibrary().entries
+
+    suspend fun getLibrary(): TorrentLibrary = torrentHistoryMutex.withLock {
         val prefs = dataStore.data.first()
+        val folders = folders(prefs)
         val favorites = favoriteItems(prefs).associateBy(torrentHistory::key)
-        val retained = LinkedHashMap<String, TorrentItem>()
-        (recentItems(prefs) + favorites.values).forEach { item ->
-            retained.getOrPut(torrentHistory.key(item)) { item }
+        val statuses = mutableMapOf<String, WatchStatus>()
+        val memberships = mutableMapOf<String, MutableSet<String>>()
+        val retained = linkedMapOf<String, TorrentItem>()
+        fun addItem(item: TorrentItem): String {
+            val id = torrentHistory.key(item)
+            val current = retained[id]
+            retained[id] = current?.withLibraryMetadata(item) ?: item
+            return id
         }
-        retained.map { (key, item) ->
-            TorrentLibraryEntry(key, item, key in favorites, torrentHistory.storageKind(item))
+        recentItems(prefs).forEach(::addItem)
+        favorites.values.forEach(::addItem)
+        WatchStatus.entries.forEach { status ->
+            libraryItems(prefs, watchKey(status)).forEach { statuses[addItem(it)] = status }
+        }
+        folders.forEach { folder ->
+            libraryItems(prefs, folderKey(folder.id)).forEach {
+                memberships.getOrPut(addItem(it)) { mutableSetOf() }.add(folder.id)
+            }
+        }
+        val entries = retained.map { (key, item) ->
+            TorrentLibraryEntry(key, item, key in favorites, torrentHistory.storageKind(item),
+                statuses[key], memberships[key].orEmpty())
+        }
+        TorrentLibrary(entries, folders)
+    }
+
+    suspend fun setWatchStatus(item: TorrentItem, status: WatchStatus?) = torrentHistoryMutex.withLock {
+        val entry = enrichedEntry(dataStore.data.first(), item)
+        needsReconciliation = true
+        dataStore.edit { writeWatchStatus(it, torrentHistory.key(entry), entry, status) }
+        reconcilePayloads()
+    }
+
+    private fun writeWatchStatus(prefs: MutablePreferences, id: String, item: TorrentItem, status: WatchStatus?) {
+        WatchStatus.entries.forEach { option ->
+            writeMembership(prefs, watchKey(option), id, item.takeIf { option == status })
         }
     }
+
+    suspend fun toggleFolderMembership(item: TorrentItem, folderId: String) = torrentHistoryMutex.withLock {
+        val prefs = dataStore.data.first()
+        if (folders(prefs).none { it.id == folderId }) return@withLock
+        val entry = enrichedEntry(prefs, item)
+        val id = torrentHistory.key(entry)
+        val key = folderKey(folderId)
+        val adding = libraryItems(prefs, key).none { torrentHistory.key(it) == id }
+        needsReconciliation = true
+        dataStore.edit { writeMembership(it, key, id, entry.takeIf { adding }) }
+        reconcilePayloads()
+    }
+
+    suspend fun saveFolder(id: String?, name: String): String = torrentHistoryMutex.withLock {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 60) { "Введите название до 60 символов" }
+        val current = folders(dataStore.data.first())
+        require(current.none { it.id != id && it.name.equals(trimmed, ignoreCase = true) }) {
+            "Папка с таким названием уже есть"
+        }
+        require(id == null || current.any { it.id == id }) { "Папка уже удалена" }
+        val folder = LibraryFolder(id ?: UUID.randomUUID().toString(), trimmed)
+        dataStore.edit { writeFolders(it, current.filterNot { it.id == folder.id } + folder) }
+        folder.id
+    }
+
+    suspend fun removeFolder(id: String) = torrentHistoryMutex.withLock {
+        needsReconciliation = true
+        dataStore.edit {
+            writeFolders(it, folders(it).filterNot { folder -> folder.id == id })
+            it.remove(folderKey(id))
+        }
+        reconcilePayloads()
+    }
+
+    suspend fun rememberMetadata(item: TorrentItem): Boolean = torrentHistoryMutex.withLock {
+        if (item.genres.isBlank() && item.releaseYear <= 0) return@withLock false
+        val prefs = dataStore.data.first()
+        val id = torrentHistory.key(titleEntry(item))
+        val updates = libraryKeys(prefs).mapNotNull { key ->
+            val items = libraryItems(prefs, key)
+            val enriched = items.map {
+                if (torrentHistory.key(it) == id) it.withLibraryMetadata(item) else it
+            }
+            (key to enriched).takeIf { enriched != items }
+        }
+        if (updates.isEmpty()) return@withLock false
+        dataStore.edit { target ->
+            updates.forEach { (key, items) -> target[key] = TorrentLibraryCodec.encode(items) }
+        }
+        true
+    }
+
+    private fun enrichedEntry(prefs: Preferences, item: TorrentItem): TorrentItem {
+        val entry = titleEntry(item).forStorage(prefs)
+        val id = torrentHistory.key(entry)
+        return libraryKeys(prefs).asSequence()
+            .flatMap { libraryItems(prefs, it) }
+            .filter { torrentHistory.key(it) == id }
+            .fold(entry) { current, previous ->
+                current.withLibraryMetadata(previous).copy(searchQuery = current.searchQuery.ifBlank { previous.searchQuery })
+            }.forStorage(prefs)
+    }
+
+    private fun TorrentItem.withLibraryMetadata(other: TorrentItem): TorrentItem = copy(
+        genres = genres.ifBlank { other.genres },
+        releaseYear = releaseYear.takeIf { it > 0 } ?: other.releaseYear
+    )
+
+    private fun replaceItem(items: List<TorrentItem>, id: String, item: TorrentItem?): List<TorrentItem> =
+        listOfNotNull(item) + items.filterNot { torrentHistory.key(it) == id }
+
+    private fun writeMembership(prefs: MutablePreferences, key: Preferences.Key<String>, id: String, item: TorrentItem?) {
+        val items = libraryItems(prefs, key)
+        val updated = replaceItem(items, id, item)
+        if (items == updated) return
+        if (updated.isEmpty()) prefs.remove(key) else prefs[key] = TorrentLibraryCodec.encode(updated)
+    }
+
+    private fun folders(prefs: Preferences): List<LibraryFolder> {
+        val names = prefs[PREF_FOLDERS] ?: return emptyList()
+        val json = runCatching { JSONObject(names) }.getOrNull() ?: return emptyList()
+        return json.keys().asSequence().map { LibraryFolder(it, json.optString(it)) }
+            .filter { it.name.isNotBlank() }.sortedBy { it.name.lowercase() }.toList()
+    }
+
+    private fun writeFolders(prefs: MutablePreferences, folders: List<LibraryFolder>) {
+        val json = JSONObject()
+        folders.forEach { json.put(it.id, it.name) }
+        prefs[PREF_FOLDERS] = json.toString()
+    }
+
+    private fun libraryKeys(prefs: Preferences) =
+        listOf(PREF_LAUNCHED_TORRENTS, PREF_FAVORITE_TORRENTS) + membershipKeys(prefs)
+
+    private fun membershipKeys(prefs: Preferences) =
+        WatchStatus.entries.map(::watchKey) + folders(prefs).map { folderKey(it.id) }
+
+    private fun watchKey(status: WatchStatus) = stringPreferencesKey("library_status_${status.name}")
+    private fun folderKey(id: String) = stringPreferencesKey("library_folder_items_$id")
 
     suspend fun setTorrentFavoriteAsync(item: TorrentItem, favorite: Boolean) {
         updateFavorite(item, favorite)
@@ -157,7 +297,7 @@ internal class TorrentLibraryStore(
 
     private suspend fun updateFavorite(item: TorrentItem, requested: Boolean?): Boolean = torrentHistoryMutex.withLock {
         val prefs = dataStore.data.first()
-        val entry = titleEntry(item).forStorage(prefs)
+        val entry = enrichedEntry(prefs, item)
         val key = torrentHistory.key(entry)
         val favorites = favoriteItems(prefs)
         val previous = favorites.filterNot { torrentHistory.key(it) == key }
@@ -167,13 +307,17 @@ internal class TorrentLibraryStore(
         val hasSavedPayload = torrentHistory.storageKind(item) in setOf(TorrentStorageKind.FILE, TorrentStorageKind.MAGNET)
         val updatedRecent = when {
             // The library shows the recent entry when the same title is also a favorite.
-            favorite && entry.searchQuery.isNotBlank() -> recent.map {
-                if (torrentHistory.key(it) == key) it.copy(searchQuery = entry.searchQuery) else it
+            favorite -> recent.map {
+                if (torrentHistory.key(it) == key) {
+                    it.copy(searchQuery = entry.searchQuery, genres = entry.genres, releaseYear = entry.releaseYear)
+                } else it
             }
-            !favorite && hasSavedPayload && recent.none { torrentHistory.key(it) == key } ->
+            hasSavedPayload && recent.none { torrentHistory.key(it) == key } &&
+                membershipKeys(prefs).none { group -> libraryItems(prefs, group).any { torrentHistory.key(it) == key } } ->
                 (listOf(entry) + recent).take(recentLimit(prefs))
             else -> recent
         }
+        needsReconciliation = true
         dataStore.edit {
             it[PREF_FAVORITE_TORRENTS] = TorrentLibraryCodec.encode(updated)
             it[PREF_LAUNCHED_TORRENTS] = TorrentLibraryCodec.encode(updatedRecent)
@@ -187,9 +331,11 @@ internal class TorrentLibraryStore(
         val id = torrentHistory.key(titleEntry(item))
         val recent = recentItems(prefs).filterNot { torrentHistory.key(it) == id }
         val favorites = favoriteItems(prefs).filterNot { torrentHistory.key(it) == id }
+        needsReconciliation = true
         dataStore.edit {
             it[PREF_LAUNCHED_TORRENTS] = TorrentLibraryCodec.encode(recent)
             it[PREF_FAVORITE_TORRENTS] = TorrentLibraryCodec.encode(favorites)
+            membershipKeys(prefs).forEach { key -> writeMembership(it, key, id, null) }
         }
         reconcilePayloads()
     }
@@ -199,5 +345,6 @@ internal class TorrentLibraryStore(
         private val torrentHistoryMutex = Mutex()
         private val PREF_LAUNCHED_TORRENTS = stringPreferencesKey("launched_torrents")
         private val PREF_FAVORITE_TORRENTS = stringPreferencesKey("favorite_torrents")
+        private val PREF_FOLDERS = stringPreferencesKey("library_folders")
     }
 }

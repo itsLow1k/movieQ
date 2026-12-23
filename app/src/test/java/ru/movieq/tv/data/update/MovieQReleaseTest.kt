@@ -5,6 +5,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MovieQReleaseTest {
@@ -27,6 +28,27 @@ class MovieQReleaseTest {
         assertThrows(IllegalStateException::class.java) { MovieQRelease.selectAsset(release, "1.0.0") }
         release.put("assets", JSONArray())
         assertThrows(IllegalStateException::class.java) { MovieQRelease.selectAsset(release, "1.0.0") }
+    }
+
+    @Test fun onlyOffersVersionsAboveTheDeclinedVersionDuringStartup() {
+        assertNull(MovieQRelease.selectAsset(release("1.9.9"), "1.0.0", "1.10.0"))
+        assertNull(MovieQRelease.selectAsset(release("1.10.0"), "1.0.0", "1.10.0"))
+        assertEquals("1.10.1", MovieQRelease.selectAsset(release("1.10.1"), "1.0.0", "1.10.0")?.version)
+        assertEquals("1.10.0", MovieQRelease.selectAsset(release("1.10.0"), "1.0.0")?.version)
+    }
+
+    @Test fun extractsBriefReadableNotesFromReleaseBody() {
+        val release = release("1.1.0").put("body", """
+            ## Что нового
+            - **Новые фильтры** для поиска
+            - Исправлена [ошибка](https://example.com/issue)
+            **Full Changelog**: https://example.com/compare
+        """.trimIndent())
+        assertEquals("• Новые фильтры для поиска\n• Исправлена ошибка",
+            MovieQRelease.selectAsset(release, "1.0.0")?.notes)
+        assertEquals("", MovieQRelease.selectAsset(release.put("body", JSONObject.NULL), "1.0.0")?.notes)
+        val longNotes = MovieQRelease.selectAsset(release.put("body", "Изменения ".repeat(100)), "1.0.0")?.notes.orEmpty()
+        assertTrue(longNotes.length <= 320 && longNotes.endsWith("…"))
     }
 
     @Test fun rejectsPrereleases() {

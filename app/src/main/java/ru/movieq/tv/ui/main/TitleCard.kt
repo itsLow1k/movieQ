@@ -25,6 +25,7 @@ import ru.movieq.tv.MainActivity
 import ru.movieq.tv.RelatedSearchActivity
 import ru.movieq.tv.data.AppPreferences
 import ru.movieq.tv.data.TorrentHistoryStore
+import ru.movieq.tv.data.WatchStatus
 import ru.movieq.tv.data.poster.PosterServices
 import ru.movieq.tv.data.poster.PosterLoader
 import ru.movieq.tv.data.settings.SourceSearchMode
@@ -32,6 +33,7 @@ import ru.movieq.tv.domain.model.*
 import ru.movieq.tv.domain.poster.PosterSettings
 import ru.movieq.tv.ui.common.TorrentPoster
 import ru.movieq.tv.ui.common.TvButtonSurface
+import ru.movieq.tv.ui.settings.Choice
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvDialogPanel
 
@@ -53,13 +55,14 @@ internal fun TitleButton(
 
 @Composable
 internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
-    val item = details.item
+    val item = details.libraryItem()
     val context = LocalContext.current
     val library = remember { AppPreferences(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val key = remember(item) { TorrentHistoryStore.libraryKey(item) }
     var favorite by remember(key) { mutableStateOf(false) }
     var selecting by rememberSaveable(key) { mutableStateOf(false) }
+    var marking by rememberSaveable(key) { mutableStateOf(false) }
     LaunchedEffect(key) {
         try {
             favorite = withContext(Dispatchers.IO) {
@@ -67,6 +70,14 @@ internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
             }
         } catch (_: java.io.IOException) {
             Toast.makeText(context, "Не удалось загрузить избранное", Toast.LENGTH_SHORT).show()
+        }
+    }
+    LaunchedEffect(key, item.genres, item.releaseYear) {
+        if (item.genres.isNotBlank() || item.releaseYear > 0) {
+            val updated = libraryOperation(context, "Не удалось сохранить сведения о видео") {
+                library.rememberLibraryMetadata(item)
+            }
+            if (updated == true) changed()
         }
     }
     TitleButton(if (favorite) "Из избранного" else "В избранное", Modifier.fillMaxWidth()) {
@@ -81,12 +92,17 @@ internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
             }
         }
     }
+    TitleButton("В библиотеку", Modifier.fillMaxWidth()) { marking = true }
+    if (marking) LibraryItemDialog(item, scope, changed) { marking = false }
     val query = details.relatedQuery
     TitleButton("Искать в другом источнике", Modifier.fillMaxWidth(), enabled = query.isNotBlank()) {
         selecting = true
     }
     if (selecting) RelatedSourcePicker(item.source, query) { selecting = false }
 }
+
+private fun TitleDetails.libraryItem() =
+    item.copy(genres = genres.ifBlank { item.genres }, releaseYear = year ?: item.releaseYear)
 
 internal fun originOf(source: TorrentSource) = when (source) {
     TorrentSource.RU_TRACKER -> SourceSearchMode.HTML
@@ -151,24 +167,28 @@ internal fun openTrailer(url: String, launch: (Intent) -> Unit): Boolean {
 }
 
 @Composable
-internal fun TorrentCard(item: TorrentItem, changed: () -> Unit, close: () -> Unit, play: () -> Unit) {
+internal fun TorrentCard(item: TorrentItem, changed: () -> Unit, close: () -> Unit, play: (TorrentItem, WatchStatus?) -> Unit) {
     val services = PosterServices.get(LocalContext.current)
     val settings by services.settings.collectAsState()
     val details by produceState(TitleDetails.from(item), item, settings) {
         value = TitleDetails.from(item)
         if (settings.isEnabled) value = withContext(Dispatchers.IO) { services.details(item, settings) }
     }
-    TorrentCardContent(details, services, settings, changed, close, play)
+    TorrentCardContent(details, services, settings, changed, close,
+        play = { play(details.libraryItem(), null) },
+        playWithStatus = { play(details.libraryItem(), it) })
 }
 
 @Composable
 internal fun TorrentCardContent(
     details: TitleDetails, services: PosterLoader, settings: PosterSettings,
-    changed: () -> Unit, close: () -> Unit, play: () -> Unit
+    changed: () -> Unit, close: () -> Unit, play: () -> Unit,
+    playWithStatus: ((WatchStatus) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val item = details.item
     val focus = remember { FocusRequester() }
+    var choosingStatus by rememberSaveable(TorrentHistoryStore.libraryKey(item)) { mutableStateOf(false) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Row(Modifier.fillMaxWidth(.88f).padding(vertical = 27.dp).tvDialogPanel()
             .testTag("title-card").padding(24.dp),
@@ -188,6 +208,9 @@ internal fun TorrentCardContent(
             }
             Column(Modifier.width(242.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TitleButton("Открыть в TorrServe", Modifier.fillMaxWidth().focusRequester(focus), primary = true, onClick = play)
+                if (playWithStatus != null) TitleButton("Открыть с отметкой", Modifier.fillMaxWidth()) {
+                    choosingStatus = true
+                }
                 TitleActions(details, changed)
                 details.trailer?.let { url ->
                     TitleButton("Трейлер", Modifier.fillMaxWidth()) {
@@ -200,5 +223,9 @@ internal fun TorrentCardContent(
             }
         }
         LaunchedEffect(item) { focus.requestFocus() }
+    }
+    if (choosingStatus && playWithStatus != null) {
+        LibraryChoices("Открыть с отметкой", item.title, "", WatchStatus.entries.map { Choice(it.label, it.name) },
+            close = { choosingStatus = false }) { playWithStatus(WatchStatus.valueOf(it)) }
     }
 }

@@ -203,7 +203,7 @@ internal class SettingsRows(
 }
 
 @Composable
-internal fun SettingsText(text: String, modifier: Modifier = Modifier) =
-    TvScreenLabel(text, 15, color(AppColors.TEXT_SECONDARY), modifier = modifier, maxLines = 3)
+internal fun SettingsText(text: String, modifier: Modifier = Modifier, maxLines: Int = 3) =
+    TvScreenLabel(text, 15, color(AppColors.TEXT_SECONDARY), modifier = modifier, maxLines = maxLines)
 
 private fun color(value: Int): Color = Color(value)

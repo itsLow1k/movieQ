@@ -41,6 +41,7 @@ internal object TorrentLibraryCodec {
                     .apply {
                         if (item.searchQuery.isNotBlank()) put("searchQuery", item.searchQuery)
                         if (item.releaseId.isNotBlank()) put("releaseId", item.releaseId)
+                        if (item.genres.isNotBlank()) put("genres", item.genres)
                         item.episode?.let {
                             put("season", it.season)
                             put("episode", it.number)
@@ -87,6 +88,7 @@ internal object TorrentLibraryCodec {
                                 indexedQuality = jsonObject.optInt("indexedQuality", 0),
                                 searchQuery = jsonObject.optString("searchQuery"),
                                 releaseId = jsonObject.optString("releaseId"),
+                                genres = jsonObject.optString("genres"),
                                 episode = LibraryEpisode(season, episode).takeIf { season >= 0 && episode >= 0 },
                                 source = TorrentSource.entries.firstOrNull { it.name == jsonObject.optString("source") }
                                     ?: TorrentSource.RU_TRACKER

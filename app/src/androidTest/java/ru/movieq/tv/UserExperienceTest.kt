@@ -15,6 +15,8 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import ru.movieq.tv.data.TorrentLibraryEntry
+import ru.movieq.tv.data.LibraryFolder
+import ru.movieq.tv.data.WatchStatus
 import ru.movieq.tv.data.TorrentStorageKind
 import ru.movieq.tv.data.TorrentHistoryStore
 import ru.movieq.tv.data.source.hdrezka.HdRezkaEpisode
@@ -51,9 +53,13 @@ class UserExperienceTest {
 
     @Test fun cardRequiresExplicitPlayAndOffersOtherSources() {
         val item = TorrentItem(title = "Дюна / Dune (2021) WEB-DL 1080p DUB")
+        val statuses = mutableListOf<WatchStatus?>()
         compose.runOnUiThread {
             compose.activity.setContentView(androidx.compose.ui.platform.ComposeView(compose.activity).apply {
-                setContent { ru.movieq.tv.ui.main.TorrentCard(item, {}, {}) { selected.add(item) } }
+                setContent { ru.movieq.tv.ui.main.TorrentCard(item, {}, {}) { _, status ->
+                    selected.add(item)
+                    statuses.add(status)
+                } }
             })
         }
         compose.onNodeWithText("Открыть в TorrServe").assertIsFocused()
@@ -73,6 +79,9 @@ class UserExperienceTest {
         compose.runOnIdle { assertTrue(selected.isEmpty()) }
         compose.onNodeWithText("Открыть в TorrServe").performClick()
         compose.runOnIdle { assertEquals(listOf(item), selected) }
+        compose.onNodeWithText("Открыть с отметкой").performClick()
+        compose.onNodeWithText("Просмотрено").performClick()
+        compose.runOnIdle { assertEquals(listOf(null, WatchStatus.WATCHED), statuses) }
     }
 
     private fun show(items: List<TorrentItem>, limit: Int = 3) {
@@ -476,7 +485,7 @@ class UserExperienceTest {
                 item.positionInRoot.y + item.size.height <= viewport.bottom + 1f
         }
         compose.onNodeWithTag("search-input").assertIsDisplayed()
-        compose.onNodeWithText("История и избранное").assertIsDisplayed()
+        compose.onNodeWithTag("main-library").assertIsDisplayed()
         shot("main-simplified-long-history")
         compose.onNodeWithText(items[9].title).performKeyInput { pressKey(Key.DirectionCenter) }
         compose.runOnIdle { assertEquals(listOf(items[9]), opened) }
@@ -542,12 +551,17 @@ class UserExperienceTest {
     }
 
     @Test fun libraryShowsOlderEntriesAndSupportsPinningAndConfirmedRemovalOffline() {
+        val folder = LibraryFolder("fixture", "Семейное кино")
         val entries = List(12) { index ->
             val item = TorrentItem(title = "History $index", url = "local:$index",
-                source = if (index == 1) TorrentSource.JACRED else TorrentSource.RU_TRACKER)
-            TorrentLibraryEntry("$index", item, false, TorrentStorageKind.FILE)
+                source = if (index == 1) TorrentSource.JACRED else TorrentSource.RU_TRACKER,
+                genres = if (index in 1..2) "Комедия" else "", releaseYear = 2000 + index)
+            TorrentLibraryEntry("$index", item, false, TorrentStorageKind.FILE,
+                watchStatus = WatchStatus.WATCHING.takeIf { index in 1..2 },
+                folderIds = if (index == 2) setOf(folder.id) else emptySet())
         }
-        val search = MutableStateFlow(SearchUiState(results = entries.take(2).map { it.item }, library = entries))
+        val search = MutableStateFlow(SearchUiState(results = entries.take(2).map { it.item }, library = entries,
+            libraryFolders = listOf(folder)))
         var removed: TorrentItem? = null
         lateinit var screen: MainScreenView
         compose.runOnUiThread {
@@ -569,18 +583,17 @@ class UserExperienceTest {
             compose.activity.setContentView(screen.build())
         }
         compose.onNodeWithTag("server-recovery").assertTextEquals("TorrServer недоступен")
-        val recent = hasAnyAncestor(hasTestTag("main-recent-list"))
-        compose.onNode(hasText("RuTracker") and recent).assertIsDisplayed()
-        compose.onNode(hasText("JacRed") and recent).assertIsDisplayed()
-        compose.onNodeWithText("История и избранное").assertIsEnabled().performClick()
+        compose.onNodeWithTag("main-library").assertIsEnabled().performClick()
         val libraryList = hasAnyAncestor(hasTestTag("torrent-library-list"))
-        compose.onNode(hasText("JacRed") and libraryList).assertExists()
+        compose.onNode(hasText("JacRed · Смотрю") and libraryList).assertExists()
         val open = compose.onNode(hasText("Открыть") and isFocused())
         val firstEntry = compose.onNode(hasText("History 0") and libraryList)
         shot("library-main")
         firstEntry.assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
+        compose.onNodeWithText("Папки").assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
         compose.onNodeWithText("Все (12)").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
         compose.onNodeWithText("Избранное (0)").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithText("Жанры").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         firstEntry.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
         open.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         compose.onNode(hasText("В избранное") and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
@@ -594,7 +607,7 @@ class UserExperienceTest {
         compose.onNode(hasText("History 0") and libraryList).assertIsDisplayed()
         compose.onNodeWithText("Удалить").performClick()
         compose.onNodeWithText("Оставить").assertIsFocused().performKeyInput { pressKey(Key.Back) }
-        compose.onNodeWithText("Библиотека").assertIsDisplayed()
+        compose.onNodeWithText("Закрыть").assertIsDisplayed()
         compose.runOnIdle { assertNull(removed) }
         compose.onNodeWithText("Удалить").performClick()
         compose.onNodeWithText("Оставить").assertIsFocused().performClick()
@@ -607,8 +620,21 @@ class UserExperienceTest {
         compose.onNodeWithText("Удалить торрент").performClick()
         compose.runOnIdle { assertEquals(entries[11].item, removed) }
         compose.onNodeWithText("Все (11)", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Смотрю (2)").performClick()
+        firstEntry.assertDoesNotExist()
+        compose.onNodeWithText("Жанры").performClick()
+        compose.onNodeWithText("Комедия").performClick()
+        compose.onNodeWithText("Сортировка").performClick()
+        compose.onNodeWithText("По году, сначала новые").performClick()
+        val newer = compose.onNode(hasText("History 2") and libraryList)
+        val older = compose.onNode(hasText("History 1") and libraryList)
+        assertTrue(newer.getUnclippedBoundsInRoot().top < older.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("Папки").performClick()
+        compose.onNodeWithText(folder.name).performClick()
+        newer.assertIsDisplayed()
+        older.assertDoesNotExist()
         compose.onNodeWithText("Закрыть").performClick()
-        compose.onNodeWithText("История и избранное").assertIsFocused()
+        compose.onNodeWithTag("main-library").assertIsFocused()
         compose.onNodeWithTag("search-input").assertDoesNotExist()
     }
 }

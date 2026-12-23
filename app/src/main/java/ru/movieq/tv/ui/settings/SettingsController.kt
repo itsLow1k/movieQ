@@ -86,14 +86,15 @@ import ru.movieq.tv.ui.theme.TvLayout
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvPanel
 
-class SettingsController(
+class SettingsController internal constructor(
     private val activity: Activity,
     private val root: FrameLayout,
     private val scope: CoroutineScope,
     private val viewModel: MovieQViewModel,
     private val sessionRepository: SessionRepository,
     torrServerClient: TorrServerClient,
-    private val callback: Callback
+    private val callback: Callback,
+    private val appUpdate: AppUpdateSettings = AppUpdateSettings(activity, scope)
 ) {
     interface Callback {
         fun onTorrServeAppRequested() {}
@@ -124,7 +125,6 @@ class SettingsController(
     private var hdRezkaLoginBrowserOpen by mutableStateOf(false)
     private var closeSettingsAfterHdRezkaLogin = false
     private val posterSection = PosterSettingsSection(activity, scope)
-    private val appUpdate = AppUpdateSettings(activity, scope)
     private var savedInteraction by mutableStateOf(cursorPreferences.ruTrackerInteraction)
     var editedSource by mutableStateOf(viewModel.selectedSource)
         private set
@@ -267,7 +267,7 @@ class SettingsController(
     private var editorRequest by mutableStateOf<EditorRequest?>(null)
     fun handleBackPressed() {
         when {
-            appUpdate.close() -> Unit
+            appUpdate.dismiss() -> Unit
             rutorMirrorsOpen -> closeRutorMirrors()
             sourceDialogs.closeIfOpen() -> Unit
             editorRequest != null -> editorRequest = null
@@ -460,7 +460,6 @@ class SettingsController(
         }
 
         choiceRequest?.let { SettingsChoiceDialog(it) { choiceRequest = null } }
-        appUpdate.Content()
         editorRequest?.let { request ->
             SettingsEditorDialog(request) {
                 if (editorRequest === request) editorRequest = null

@@ -28,5 +28,6 @@ data class TorrentItem(
     val indexedQuality: Int = 0,
     val episode: LibraryEpisode? = null,
     val searchQuery: String = "",
-    val releaseId: String = ""
+    val releaseId: String = "",
+    val genres: String = ""
 )

@@ -85,14 +85,18 @@ class PersistenceAndTorrentModeTest {
                         intents.add(intent)
                         if (intents.size < 4) throw android.content.ActivityNotFoundException()
                     }
-                    controller.openTorrent(item)
+                    controller.openTorrent(item, WatchStatus.WATCHING)
                     controller.onCancelRequested()
                 }
                 assertEquals("cancelled", events.poll(5, TimeUnit.SECONDS))
-                scenario.onActivity { controller.openTorrent(item) }
+                assertTrue(runBlocking { prefs.getTorrentLibraryAsync().isEmpty() })
+                scenario.onActivity { controller.openTorrent(item, WatchStatus.WATCHING) }
                 assertEquals("missing", events.poll(5, TimeUnit.SECONDS))
-                assertTrue(runBlocking { prefs.getLaunchedTorrentsAsync().isEmpty() })
-                scenario.onActivity { controller.openTorrent(item); controller.openTorrent(item) }
+                assertTrue(runBlocking { prefs.getTorrentLibraryAsync().isEmpty() })
+                scenario.onActivity {
+                    controller.openTorrent(item, WatchStatus.WATCHED)
+                    controller.openTorrent(item, WatchStatus.WATCHING)
+                }
                 assertEquals("accepted", events.poll(5, TimeUnit.SECONDS))
                 runBlocking { withTimeout(5_000) { while (prefs.getLaunchedTorrentsAsync().isEmpty()) delay(20) } }
                 assertEquals(4, intents.size)
@@ -101,6 +105,7 @@ class PersistenceAndTorrentModeTest {
                 assertTrue(sent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
                 assertArrayEquals(bytes, context.contentResolver.openInputStream(checkNotNull(sent.data))!!.use { it.readBytes() })
                 assertEquals(listOf(item), runBlocking { prefs.getLaunchedTorrentsAsync() })
+                assertEquals(WatchStatus.WATCHED, runBlocking { prefs.getTorrentLibraryAsync().single().watchStatus })
             }
         } finally { scope.cancel() }
     }

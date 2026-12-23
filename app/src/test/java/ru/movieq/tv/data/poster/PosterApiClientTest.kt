@@ -13,6 +13,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -76,6 +77,49 @@ class PosterApiClientTest {
         assertEquals(2, calls.size)
         assertTrue(api.parse(JSONObject("""{"results":[{"id":2,"media_type":"person","name":"Матрица","poster_path":"/p.jpg"}]}"""), PosterProvider.TMDB).isEmpty())
     }
+
+    @Test fun tvmazeDownloadsSeriesArtworkWithoutCredentialsAndSkipsFilms() = runBlocking {
+        val calls = mutableListOf<Request>()
+        val api = client { request ->
+            calls += request
+            assertNull(request.header("Cookie"))
+            assertNull(request.header("Authorization"))
+            assertNull(request.header("X-API-KEY"))
+            if (request.url.host == "api.tvmaze.com") {
+                assertEquals("/search/shows", request.url.encodedPath)
+                assertEquals("The Office", request.url.queryParameter("q"))
+                response(request, tvmazeShows)
+            } else {
+                assertEquals("https://static.tvmaze.com/poster.jpg", request.url.toString())
+                response(request, "series-poster")
+            }
+        }
+        val series = PosterQuery(listOf("Офис", "The Office"), 2009, true)
+        assertNull(api.fetchTvmaze(series.copy(series = false)))
+        assertEquals(0, calls.size)
+        assertEquals("series-poster", api.fetchTvmaze(series)?.toString(Charsets.UTF_8))
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun tvmazeRejectsAmbiguousTitlesOutOfRangeYearsAndForeignImages() {
+        val query = PosterQuery(listOf("The Office"), null, true)
+        assertNull(TvmazeSource.match(JSONArray(tvmazeShows), query))
+        assertNull(TvmazeSource.match(JSONArray(tvmazeShows), query.copy(year = 2024)))
+        assertNull(TvmazeSource.match(JSONArray(tvmazeShows), query.copy(titles = listOf("The Office Australia"), year = 2024)))
+        assertNull(TvmazeSource.match(JSONArray(tvmazeShows.replace("static.tvmaze.com", "foreign.example")), query.copy(year = 2005)))
+        assertNull(TvmazeSource.match(JSONArray(tvmazeShows.replaceFirst(
+            """{"medium":"https://static.tvmaze.com/poster.jpg"}""", "null"
+        )), query.copy(year = 2005)))
+    }
+
+    private val tvmazeShows = """
+        [
+          {"show":{"id":1,"name":"The Office","status":"Ended","premiered":"2005-03-24",
+            "ended":"2013-05-16","image":{"medium":"https://static.tvmaze.com/poster.jpg"}}},
+          {"show":{"id":2,"name":"The Office","status":"Ended","premiered":"2001-07-09",
+            "ended":"2003-12-27","image":{"medium":"https://static.tvmaze.com/other.jpg"}}}
+        ]
+    """.trimIndent()
 
     @Test fun kinopoiskUsesItsOwnHeaderAndAllowsMoviesAndSeries() = runBlocking {
         val api = client { request ->

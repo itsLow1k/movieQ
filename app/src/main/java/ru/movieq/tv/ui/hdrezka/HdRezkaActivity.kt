@@ -613,7 +613,7 @@ internal class HdRezkaActivity : ComponentActivity() {
     private fun HdRezkaTitle.libraryItem(episode: HdRezkaEpisode? = null) = TorrentItem(
         title = title, url = url.toString(), source = TorrentSource.HD_REZKA,
         episode = episode?.let { LibraryEpisode(it.season, it.number) },
-        searchQuery = searchQuery
+        searchQuery = searchQuery, genres = genres
     )
 
     private fun load(title: HdRezkaTitle, fetch: suspend (Menu) -> Unit) {

@@ -63,7 +63,8 @@ import ru.movieq.tv.ui.theme.tvDialogPanel
 
 internal data class Choice(val label: String, val value: String)
 internal data class ChoiceRequest(val title: String, val description: String, val selected: String,
-    val choices: List<Choice>, val showCancel: Boolean = true, val select: (String) -> Unit)
+    val choices: List<Choice>, val showCancel: Boolean = true, val descriptionMaxLines: Int = 3,
+    val onCancel: () -> Unit = {}, val select: (String) -> Unit)
 internal data class EditorRequest(val title: String, val description: String, val initial: String,
     val password: Boolean = false, val number: Boolean = false,
     val validate: (String) -> String? = { null }, val save: (String) -> Unit)
@@ -72,12 +73,16 @@ internal data class EditorRequest(val title: String, val description: String, va
 internal fun SettingsChoiceDialog(request: ChoiceRequest, onDismiss: () -> Unit) {
     val initialFocus = remember(request) { FocusRequester() }
     val initialOption = request.choices.firstOrNull { it.value == request.selected } ?: request.choices.firstOrNull()
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val cancel = {
+        onDismiss()
+        request.onCancel()
+    }
+    Dialog(onDismissRequest = cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.widthIn(max = 540.dp).fillMaxWidth(.78f).heightIn(max = 470.dp)
             .tvDialogPanel().padding(TvLayout.panelPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TvScreenLabel(request.title, 26, TvScreenColors.text, weight = FontWeight.SemiBold)
-            if (request.description.isNotBlank()) SettingsText(request.description)
+            if (request.description.isNotBlank()) SettingsText(request.description, maxLines = request.descriptionMaxLines)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 request.choices.forEach { option ->
@@ -92,7 +97,7 @@ internal fun SettingsChoiceDialog(request: ChoiceRequest, onDismiss: () -> Unit)
                 }
             }
             if (request.showCancel) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TvScreenButton("Назад", Modifier.width(128.dp).height(48.dp)) { onDismiss() }
+                TvScreenButton("Назад", Modifier.width(128.dp).height(48.dp)) { cancel() }
             }
         }
         if (initialOption != null) SourceDialogFocus(initialFocus)

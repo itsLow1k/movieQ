@@ -27,7 +27,7 @@ data class TitleDetails(
                 item.source == TorrentSource.HD_REZKA -> item.title.trim()
                 else -> query?.titles?.firstOrNull().orEmpty()
             }
-            return TitleDetails(item, title, query?.year ?: item.releaseYear.takeIf { it > 0 })
+            return TitleDetails(item, title, query?.year ?: item.releaseYear.takeIf { it > 0 }, genres = item.genres)
         }
     }
 }

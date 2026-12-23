@@ -57,6 +57,9 @@ internal class PosterSettingsSection(
                     savePosterSettings { it.copy(kinopoiskKey = raw.trim()) }
                 })
             }
+            if (posterSettings.provider == PosterProvider.CINEMETA) {
+                SettingsText("Резерв для сериалов — TVmaze (tvmaze.com), CC BY-SA 4.0.")
+            }
             val problem = posterStorageProblem ?: when {
                 !posterSettings.isEnabled -> null
                 !posterSettings.isConfigured -> "Введите ключ сервиса или выберите Cinemeta."

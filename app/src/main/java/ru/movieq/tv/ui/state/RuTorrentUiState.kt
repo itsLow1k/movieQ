@@ -2,6 +2,7 @@ package ru.movieq.tv.ui.state
 
 import ru.movieq.tv.config.AppConfig
 import ru.movieq.tv.data.TorrentLibraryEntry
+import ru.movieq.tv.data.LibraryFolder
 import ru.movieq.tv.data.settings.SearchSettings
 import ru.movieq.tv.data.settings.SourceSearchMode
 import ru.movieq.tv.data.settings.TorrServerSettings
@@ -84,7 +85,8 @@ data class SearchUiState(
     val mainContentFocusBlocked: Boolean = false,
     val canResumeResults: Boolean = false,
     val library: List<TorrentLibraryEntry> = emptyList(),
-    val libraryLoading: Boolean = false
+    val libraryLoading: Boolean = false,
+    val libraryFolders: List<LibraryFolder> = emptyList()
 )
 
 data class TorrServerUiState(

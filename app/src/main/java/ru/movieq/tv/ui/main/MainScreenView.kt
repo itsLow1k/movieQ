@@ -110,7 +110,9 @@ class MainScreenView(
     private var searchPanelHasFocus = false
     // Library updates and playback progress do not invalidate the home screen.
     private val initialSearchState = searchState.value
-    private val homeSearchState = searchState.map { it.copy(library = emptyList(), libraryLoading = false) }.distinctUntilChanged()
+    private val homeSearchState = searchState.map {
+        it.copy(library = emptyList(), libraryFolders = emptyList(), libraryLoading = false)
+    }.distinctUntilChanged()
 
     private var helpVisible by mutableStateOf(false)
     private var sourceMenuVisible by mutableStateOf(false)
@@ -338,7 +340,8 @@ class MainScreenView(
     @Composable
     private fun LibraryDialog() {
         val search by searchState.collectAsState()
-        TorrentLibraryDialog(search.library, search.libraryLoading, libraryNavigation,
+        TorrentLibraryDialog(search.library, search.libraryFolders, search.libraryLoading, libraryNavigation,
+            changed = callback::onLibraryRequested,
             onOpen = { libraryVisible = false; restoreLibrary = true; callback.onTorrentSelected(it) },
             onFavorite = callback::onTorrentFavoriteRequested, onRemove = callback::onTorrentRemovalRequested,
             onDismiss = ::closeLibrary)
@@ -367,7 +370,7 @@ class MainScreenView(
                         icon = HomeIcon.SEARCH, onClick = callback::onResumeResultsRequested)
                 }
             }
-            HomeButton("История и избранное", Modifier.height(48.dp)
+            HomeButton("Библиотека", Modifier.height(48.dp)
                 .then(if (compact) Modifier.width(48.dp) else Modifier)
                 .testTag("main-library")
                 .focusRequester(focus.libraryButtonFocusRequester)
