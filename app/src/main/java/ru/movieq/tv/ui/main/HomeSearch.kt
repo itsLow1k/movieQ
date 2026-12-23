@@ -98,12 +98,11 @@ internal class HomeSearch(
 
 
     @Composable
-    fun SearchForm(search: SearchUiState, recoveryAvailable: Boolean, compact: Boolean) {
+    fun SearchForm(search: SearchUiState, recoveryAvailable: Boolean, compact: Boolean, afterHistory: FocusRequester?) {
         val searchEnabled = !search.inProgress && voiceState == VoiceSearchController.State.IDLE
         val downTarget = when {
             searchEnabled && search.history.isNotEmpty() -> focus.firstHistoryItemFocusRequester
-            search.results.isNotEmpty() -> focus.recentShelfFocusRequester
-            else -> null
+            else -> afterHistory
         }
         LaunchedEffect(pendingVoiceFocus, voiceState, search.inProgress, searchEnabled) {
             val target = pendingVoiceFocus ?: return@LaunchedEffect
@@ -254,11 +253,11 @@ internal class HomeSearch(
     }
 
     @Composable
-    fun HistoryPreview(history: List<String>, enabled: Boolean, compact: Boolean, dense: Boolean, hasRecent: Boolean) {
+    fun HistoryPreview(history: List<String>, enabled: Boolean, compact: Boolean, dense: Boolean, afterHistory: FocusRequester?) {
         if (history.isEmpty()) return
         val titleAbove = compact && enabled
         Column(Modifier.fillMaxWidth().testTag("history-preview")
-            .focusProperties { if (hasRecent) down = focus.recentShelfFocusRequester }
+            .focusProperties { afterHistory?.let { down = it } }
             .padding(vertical = if (dense) 0.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (titleAbove) {

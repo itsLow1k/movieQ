@@ -2,10 +2,21 @@ package ru.movieq.tv.data.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import ru.movieq.tv.config.JacRedServers
 import ru.movieq.tv.config.RuTrackerSite
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
 import ru.movieq.tv.data.source.rutor.RutorSite
+
+internal enum class HdRezkaFeature(val key: String, val label: String, val catalogueFilter: String? = null) {
+    WATCHING("hdrezka_show_watching", "Сейчас смотрят", "watching"),
+    POPULAR("hdrezka_show_popular", "Популярное", "popular"),
+    COMMENTS("hdrezka_show_comments", "Комментарии")
+}
+
+internal data class HdRezkaContentSettings(val origin: String, val enabled: Set<HdRezkaFeature>)
 
 /** Search addresses, credentials and the last opened tab. */
 internal class SearchSourcePreferences(context: Context) {
@@ -52,7 +63,27 @@ internal class SearchSourcePreferences(context: Context) {
     }
 
     val hdRezkaOrigin: String
-        get() = sitePreferences.getString("hdrezka_origin", null) ?: HdRezkaSite.DEFAULT_ORIGIN
+        get() = sitePreferences.getString(HDREZKA_ORIGIN, null) ?: HdRezkaSite.DEFAULT_ORIGIN
+
+    fun hdRezkaContentSettings() = HdRezkaContentSettings(
+        hdRezkaOrigin,
+        HdRezkaFeature.entries.filterTo(mutableSetOf()) { sitePreferences.getBoolean(it.key, true) }
+    )
+
+    fun observeHdRezkaContent() = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == HDREZKA_ORIGIN || HdRezkaFeature.entries.any { it.key == key }) {
+                trySend(hdRezkaContentSettings())
+            }
+        }
+        sitePreferences.registerOnSharedPreferenceChangeListener(listener)
+        trySend(hdRezkaContentSettings())
+        awaitClose { sitePreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
+    fun saveHdRezkaFeature(feature: HdRezkaFeature, enabled: Boolean) {
+        sitePreferences.edit().putBoolean(feature.key, enabled).apply()
+    }
 
     val isHdRezkaOriginManuallySelected: Boolean
         get() = sitePreferences.getBoolean("hdrezka_origin_manual", false)
@@ -81,7 +112,7 @@ internal class SearchSourcePreferences(context: Context) {
     fun selectHdRezkaOrigin(input: String, manuallySelected: Boolean = true) {
         val origin = requireNotNull(HdRezkaSite.origin(input)).toString()
         sitePreferences.edit()
-            .putString("hdrezka_origin", origin)
+            .putString(HDREZKA_ORIGIN, origin)
             .putBoolean("hdrezka_origin_manual", manuallySelected)
             .putStringSet("hdrezka_origins", savedHdRezkaOrigins + origin)
             .putStringSet("hdrezka_hidden_origins", hiddenHdRezkaOrigins - origin)
@@ -90,7 +121,7 @@ internal class SearchSourcePreferences(context: Context) {
 
     fun selectCheckedHdRezkaOrigin(previous: String, address: String): Boolean {
         if (isHdRezkaOriginManuallySelected || hdRezkaOrigin != previous || address !in hdRezkaOrigins) return false
-        sitePreferences.edit().putString("hdrezka_origin", address).apply()
+        sitePreferences.edit().putString(HDREZKA_ORIGIN, address).apply()
         return true
     }
 
@@ -102,7 +133,7 @@ internal class SearchSourcePreferences(context: Context) {
         val hidden = if (address in HdRezkaSite.presetOrigins) hiddenHdRezkaOrigins + address
             else hiddenHdRezkaOrigins
         val editor = sitePreferences.edit()
-            .putString("hdrezka_origin", active)
+            .putString(HDREZKA_ORIGIN, active)
             .putStringSet("hdrezka_origins", savedHdRezkaOrigins - address)
             .putStringSet("hdrezka_hidden_origins", hidden)
         if (current == address) editor.remove("hdrezka_origin_manual")
@@ -217,5 +248,6 @@ internal class SearchSourcePreferences(context: Context) {
 
     private companion object {
         const val RUTOR_ORIGIN = "rutor_origin"
+        const val HDREZKA_ORIGIN = "hdrezka_origin"
     }
 }

@@ -3,6 +3,7 @@ package ru.movieq.tv
 import android.content.Intent
 import android.content.IntentFilter
 import android.view.KeyEvent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -87,7 +88,7 @@ class RelatedRoutesTest {
             val request = chain.request()
             if (request.url.encodedPath.contains("/films/") && failDetails.get()) {
                 releaseDetails.await(10, java.util.concurrent.TimeUnit.SECONDS)
-                throw java.io.IOException("Недоступно для проверки повтора")
+                throw java.net.SocketTimeoutException("Истекло время ожидания карточки")
             }
             val body = when {
                 request.url.encodedPath.startsWith("/search/0/0/000/0/") -> {
@@ -157,7 +158,7 @@ class RelatedRoutesTest {
                         it.onTorrentSelected(original)
                     }
                     val other = hasText("Искать в другом источнике")
-                    waitFor(other)
+                    waitFor(hasTestTag("title-more"))
                     if (retry) {
                         try {
                             compose.onNodeWithText("Загрузка…").assertIsDisplayed()
@@ -173,6 +174,9 @@ class RelatedRoutesTest {
                     if (from == TorrentSource.HD_REZKA) waitFor(hasTestTag("hdrezka-play"))
                     if (review) capture("card")
                     if (from == TorrentSource.HD_REZKA && to == TorrentSource.RU_TRACKER) capture("setup")
+                    compose.onNodeWithTag("title-more").performSemanticsAction(SemanticsActions.RequestFocus)
+                    remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                    waitFor(other)
                     compose.onNode(other).performClick()
                     if (review) capture("sources")
                     if (viaRutor) {
@@ -226,6 +230,7 @@ class RelatedRoutesTest {
                         assertEquals("Main draft", (field(it, "viewModel") as MovieQViewModel).searchState.value.query)
                         assertTrue((field(it, "searchController") as SearchController).isResultsShowing())
                     }
+                    back()
                     back()
                     if (checkMainSearch) waitFor(hasText("Earlier main row"))
                 }

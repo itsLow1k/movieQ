@@ -51,6 +51,15 @@ class TitleLayoutTest {
         compose.waitForIdle()
     }
 
+    @Test fun rendersTorrentCardWithThePlaybackActionFocused() {
+        show {
+            TorrentCardContent(TitleDetails.from(item.copy(size = "portrait")), loader, PosterSettings(),
+                changed = {}, close = {}, play = {})
+        }
+        compose.onNodeWithText("Открыть в TorrServe").assertIsFocused()
+        captureTitleCard("torrent")
+    }
+
     @Test fun actionsStayVisibleWithLongTextAndOptionalTrailer() {
         var trailer by mutableStateOf<String?>(null)
         show {
@@ -64,16 +73,21 @@ class TitleLayoutTest {
             if (withTrailer) compose.runOnIdle { trailer = "https://youtu.be/12345678901" }
             primary.assertIsFocused().assertHeightIsAtLeast(48.dp)
             val bounds = primary.getUnclippedBoundsInRoot()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            compose.onNodeWithTag("title-more").assertIsFocused().assertHeightIsAtLeast(44.dp)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
             val actions = listOf("Смотрю", "Избранное", "В библиотеку", "Искать в другом источнике") +
                 (if (withTrailer) listOf("Трейлер") else emptyList()) + "Назад"
-            for (name in actions) {
-                press(KeyEvent.KEYCODE_DPAD_DOWN)
-                val node = compose.onNode(hasText(name, substring = true) and panel)
+            for ((index, name) in actions.withIndex()) {
+                if (index > 0) press(KeyEvent.KEYCODE_DPAD_DOWN)
+                val node = compose.onNode(hasText(name, substring = true) and isFocused())
                 node.assertIsFocused().assertIsDisplayed().assertHeightIsAtLeast(44.dp)
                 assertEquals(node.fetchSemanticsNode().size.height.toFloat(), node.fetchSemanticsNode().boundsInRoot.height, 1f)
                 assertEquals(bounds, primary.getUnclippedBoundsInRoot())
             }
-            repeat(actions.size) { press(KeyEvent.KEYCODE_DPAD_UP) }
+            press(KeyEvent.KEYCODE_BACK)
+            compose.onNodeWithTag("title-more").assertIsFocused()
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
         }
     }
 
@@ -83,13 +97,17 @@ class TitleLayoutTest {
             TorrentCardContent(TitleDetails(item, "Фильм", 2024), loader, posterSettings, {}, {}, {})
         }
         compose.onNodeWithText("Открыть в TorrServe").assertIsFocused()
-        repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithTag("related-JacRed").assertIsFocused().assertHeightIsAtLeast(44.dp)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithTag("related-HDRezka").assertIsFocused().assertHeightIsAtLeast(44.dp)
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText("Искать в другом источнике").assertIsFocused()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithTag("title-more").assertIsFocused()
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -121,8 +139,15 @@ class TitleLayoutTest {
             compose.onNodeWithText("Просмотрено").performClick()
             compose.waitUntil(5_000) { changes == 4 }
             action.performClick()
-            compose.waitUntilAtLeastOneExists(hasText("В папку «$folder»"), 5_000)
-            compose.onNodeWithText("В папку «$folder»").performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Просмотрено") and isFocused(), 5_000)
+            val folderAction = hasText("В папку «$folder»") and isFocused()
+            val optionCount = compose.onAllNodes(hasText("В папку «", substring = true)).fetchSemanticsNodes().size
+            for (step in 0 until 3 + optionCount) {
+                if (compose.onAllNodes(folderAction).fetchSemanticsNodes().isNotEmpty()) break
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+            compose.onNode(folderAction).assertIsDisplayed()
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitUntil(5_000) { changes == 5 }
             runBlocking {
                 val saved = preferences.getTorrentLibraryAsync().single { it.item.url == film.url }

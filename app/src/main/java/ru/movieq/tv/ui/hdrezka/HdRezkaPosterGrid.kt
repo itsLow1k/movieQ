@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -41,7 +42,7 @@ import ru.movieq.tv.ui.common.TvPosterPlaceholder
 import ru.movieq.tv.ui.common.resultActionKeys
 import ru.movieq.tv.ui.theme.TvLayout
 import ru.movieq.tv.ui.theme.TvScreenColors
-import ru.movieq.tv.ui.theme.tvRow
+import ru.movieq.tv.ui.theme.tvPanel
 
 @Composable
 internal fun HdRezkaPosterGrid(
@@ -53,18 +54,20 @@ internal fun HdRezkaPosterGrid(
     modifier: Modifier = Modifier,
     onFocused: (Int) -> Unit = {},
     onFavorite: ((HdRezkaTitle) -> Unit)? = null,
+    artwork: Boolean = true,
     onSelect: (Int, HdRezkaTitle) -> Unit
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(144.dp),
+        columns = GridCells.Adaptive(if (artwork) 148.dp else 184.dp),
         state = scroll,
         modifier = modifier.testTag("hdrezka-poster-grid"),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(3.dp)
     ) {
         itemsIndexed(titles, key = { _, title -> title.url.toString() }) { index, title ->
             val tileModifier = if (index == focusIndex) Modifier.focusRequester(focusRequester) else Modifier
-            HdRezkaPosterTile(title, tileModifier, loadPoster, { onFocused(index) },
+            HdRezkaPosterTile(title, tileModifier, artwork, loadPoster, { onFocused(index) },
                 onFavorite?.let { favorite -> { favorite(title) } }) { onSelect(index, title) }
         }
     }
@@ -74,44 +77,43 @@ internal fun HdRezkaPosterGrid(
 private fun HdRezkaPosterTile(
     title: HdRezkaTitle,
     modifier: Modifier,
+    artwork: Boolean,
     loadPoster: suspend (HdRezkaTitle) -> Bitmap?,
     onFocused: () -> Unit,
     onFavorite: (() -> Unit)?,
     onSelect: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val bitmap by produceState<Bitmap?>(null, title) { value = loadPoster(title) }
-    val image = bitmap
-    val foreground = if (focused) TvScreenColors.onFocus else TvScreenColors.text
     Column(
         modifier.fillMaxWidth().testTag("hdrezka-poster-tile")
             .onFocusChanged {
                 focused = it.isFocused
                 if (focused) onFocused()
             }
-            .tvRow(focused, TvScreenColors.panel)
+            .tvPanel(if (focused) TvScreenColors.selected else TvScreenColors.panel, focused)
             .resultActionKeys(title, onSelect, onFavorite)
             .clickable(role = Role.Button, onClick = onSelect)
     ) {
-        Box(
-            Modifier.padding(4.dp).fillMaxWidth().aspectRatio(2f / 3)
-                .clip(RoundedCornerShape(TvLayout.imageRadius.dp)).background(TvScreenColors.field),
-            contentAlignment = Alignment.Center
-        ) {
-            if (image != null) {
-                Image(
-                    image.asImageBitmap(), contentDescription = null,
-                    modifier = Modifier.fillMaxSize().testTag("hdrezka-poster-image"), contentScale = ContentScale.Crop
-                )
-            } else {
-                TvPosterPlaceholder(Modifier.size(80.dp, 88.dp).testTag("hdrezka-poster-placeholder"))
+        if (artwork) {
+            val bitmap by produceState<Bitmap?>(null, title) { value = loadPoster(title) }
+            Box(
+                Modifier.padding(4.dp).fillMaxWidth().aspectRatio(2f / 3)
+                    .clip(RoundedCornerShape(TvLayout.imageRadius.dp)).background(TvScreenColors.field),
+                contentAlignment = Alignment.Center
+            ) {
+                val image = bitmap
+                if (image != null) {
+                    Image(image.asImageBitmap(), contentDescription = null,
+                        modifier = Modifier.fillMaxSize().testTag("hdrezka-poster-image"), contentScale = ContentScale.Inside)
+                } else {
+                    TvPosterPlaceholder(Modifier.size(80.dp, 88.dp).testTag("hdrezka-poster-placeholder"))
+                }
             }
         }
-        Column(Modifier.padding(start = 11.dp, end = 11.dp, top = 3.dp, bottom = 9.dp)) {
-            TvScreenLabel(title.title, 15, foreground, weight = FontWeight.SemiBold, minLines = 2, maxLines = 2)
-            val caption = listOf(title.type, title.metadata).filter(String::isNotBlank).joinToString(" · ")
-            TvScreenLabel(caption, 12, if (focused) foreground.copy(alpha = .8f) else TvScreenColors.secondaryText,
-                maxLines = 1)
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            TvScreenLabel(title.title, 16, TvScreenColors.text, weight = FontWeight.SemiBold, minLines = 2, maxLines = 2)
+            val caption = listOf(title.type, title.metadata).filter(String::isNotBlank).distinct().joinToString(" · ")
+            TvScreenLabel(caption, 14, TvScreenColors.secondaryText, maxLines = 1)
         }
     }
 }

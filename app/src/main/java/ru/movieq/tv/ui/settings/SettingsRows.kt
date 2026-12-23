@@ -77,7 +77,8 @@ internal class SettingsRows(
         SettingsSection.ACCOUNT -> when (sourceMode()) {
             SourceSearchMode.JACRED -> listOf("jacRedUrl")
             SourceSearchMode.RUTOR -> listOf("rutorOrigin", "pages", "mode")
-            SourceSearchMode.HD_REZKA -> listOf("hdRezkaLogin", "hdRezkaOrigin", "hdRezkaHidePremium", "hdRezkaHidePremiumTranslations")
+            SourceSearchMode.HD_REZKA -> listOf("hdRezkaLogin", "hdRezkaOrigin", "hdRezkaHidePremium",
+                "hdRezkaHidePremiumTranslations") + ru.movieq.tv.data.settings.HdRezkaFeature.entries.map { it.key }
             SourceSearchMode.HTML -> listOf("domain", "login", "cookies", "pages", "mode")
         }
         SettingsSection.TORR_SERVER -> listOf("server", "serverApp", "package", "timeout")

@@ -98,6 +98,7 @@ open class MainActivity : ComponentActivity(),
 
     private val hdRezkaLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         viewModel.refreshOpenedItems()
+        mainScreenView.restoreHdRezkaTileFocus()
         mainScreenView.restoreLibraryIfNeeded()
         val address = result.data?.getStringExtra(HdRezkaActivity.EXTRA_LOGIN_ORIGIN)
         if (related && result.data?.getBooleanExtra("interrupted", false) == true) {

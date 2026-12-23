@@ -29,6 +29,9 @@ import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
 
 internal data class HdRezkaSearchBatch(val titles: List<HdRezkaTitle>, val quickSearchReason: String? = null)
+internal data class HdRezkaCataloguePage(val titles: List<HdRezkaTitle>, val hasNext: Boolean)
+
+private val cataloguePagePath = Regex("""/page/([1-9]\d*)/?""")
 
 internal class HdRezkaEpisodeCatalogue(
     private val byTranslation: Map<HdRezkaTranslation, Set<HdRezkaEpisode>>,
@@ -91,6 +94,11 @@ internal class HdRezkaClient(
         })
         followRedirects(true)
         followSslRedirects(false)
+        connectTimeout(4, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS)
+    }
+    private val cleartextPosterHttp = ExternalNetwork.calls(httpClient) {
+        cookieJar(CookieJar.NO_COOKIES)
+        followRedirects(false)
         connectTimeout(4, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS)
     }
     private val loginHttp by lazy {
@@ -193,6 +201,79 @@ internal class HdRezkaClient(
         HdRezkaParser.details(html(title.url), title)
     }
 
+    suspend fun catalogue(filter: String, page: Int = 1): HdRezkaCataloguePage = withContext(Dispatchers.Default) {
+        val url = origin.newBuilder().encodedPath(if (page == 1) "/" else "/page/$page/")
+            .addQueryParameter("filter", filter).build()
+        val document = try {
+            html(url)
+        } catch (error: HdRezkaHttpException) {
+            if (page == 1 || error.code != 404) throw error
+            return@withContext HdRezkaCataloguePage(emptyList(), hasNext = false)
+        }
+        val titles = HdRezkaParser.titles(document, origin)
+        if (page == 1 && titles.isEmpty()) throw IOException("Подборка HDRezka недоступна")
+        val lastAdvertisedPage = document.select("a[href*='/page/'], link[rel=next]").mapNotNull { link ->
+            val target = url.resolve(link.attr("href")) ?: return@mapNotNull null
+            if (!HdRezkaSite.isSameOrigin(origin, target.toString()) ||
+                target.queryParameter("filter")?.let { it != filter } == true ||
+                target.queryParameter("genre")?.let { it != "0" } == true
+            ) return@mapNotNull null
+            cataloguePagePath.matchEntire(target.encodedPath)?.groupValues?.get(1)?.toIntOrNull()
+        }.maxOrNull()
+        HdRezkaCataloguePage(titles, hasNext = titles.isNotEmpty() &&
+            page < Int.MAX_VALUE && (lastAdvertisedPage == null || lastAdvertisedPage > page))
+    }
+
+    suspend fun comments(title: HdRezkaTitle, id: Int?, page: Int): HdRezkaCommentPage = withContext(Dispatchers.Default) {
+        if (!HdRezkaSite.isSameOrigin(origin, title.url.toString())) throw IOException("HDRezka сменила домен")
+        val newsId = id ?: HdRezkaParser.titleId(title.url)
+            ?: throw IOException("Не удалось определить ID карточки HDRezka")
+        val url = origin.newBuilder().encodedPath("/ajax/get_comments/")
+            .addQueryParameter("t", System.currentTimeMillis().toString())
+            .addQueryParameter("news_id", newsId.toString())
+            .addQueryParameter("cstart", page.toString())
+            .addQueryParameter("type", "0")
+            .addQueryParameter("comment_id", "0")
+            .addQueryParameter("skin", "hdrezka")
+            .build()
+        val request = Request.Builder().url(url)
+            .header("Accept", "application/json, text/html")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Referer", title.url.toString())
+            .build()
+        try {
+            val response = bytes(request).toString(Charsets.UTF_8)
+            val json = if (response.trimStart().startsWith("{")) {
+                try {
+                    JSONObject(response)
+                } catch (_: JSONException) {
+                    throw IOException("HDRezka вернула неизвестный формат комментариев")
+                }
+            } else null
+            if (json?.optBoolean("success", true) == false) {
+                throw IOException("HDRezka не выдала комментарии")
+            }
+            val fragment = if (json == null) response else {
+                val data = json.optJSONObject("data") ?: json
+                listOf("comments", "html", "content", "data").firstNotNullOfOrNull { data.opt(it) as? String }
+                    ?: throw IOException("HDRezka вернула неизвестный формат комментариев")
+            }
+            val document = Jsoup.parseBodyFragment(fragment, title.url.toString())
+            val comments = HdRezkaParser.comments(document)
+            if (json == null && comments.isEmpty() && document.getElementById("hd-comments-list") == null) {
+                HdRezkaParser.accessProblem(document)?.let { throw HdRezkaAccessException(it) }
+                throw IOException("HDRezka вернула неизвестный формат комментариев")
+            }
+            HdRezkaCommentPage(comments, comments.isNotEmpty() && (json?.optBoolean("has_more", true) ?: true))
+        } catch (error: IOException) {
+            if (page != 1 || error is HdRezkaAccessException || error is HdRezkaRedirect) throw error
+            val document = html(title.url)
+            val comments = HdRezkaParser.comments(document)
+            if (comments.isEmpty() && document.getElementById("hd-comments-list") == null) throw error
+            HdRezkaCommentPage(comments, false)
+        }
+    }
+
     suspend fun resolveLoginOrigin(knownOrigins: Set<HttpUrl>): HttpUrl {
         val landing = checkLanding(origin)
         val target = checkNotNull(HdRezkaSite.pageOrigin(landing.url.toString()))
@@ -256,12 +337,15 @@ internal class HdRezkaClient(
     }
 
     fun posterCall(url: HttpUrl, page: HttpUrl): Call {
+        val request = Request.Builder().url(url).header("Accept", "image/*")
+        if (HdRezkaSite.isCleartextPoster(url)) return cleartextPosterHttp.newCall(request.build())
+        require(url.isHttps) { "Неизвестный HTTP-адрес постера HDRezka" }
         val referer = page.newBuilder().query(null).fragment(null)
         if (!HdRezkaSite.isSameOrigin(page, url.toString())) referer.encodedPath("/")
-        val request = Request.Builder().url(url).header("Accept", "image/*").header("Referer", referer.build().toString()).apply {
+        request.header("Referer", referer.build().toString()).apply {
             HdRezkaBrowserSession.userAgent?.let { header("User-Agent", it) }
-        }.build()
-        return posterHttp.newCall(request)
+        }
+        return posterHttp.newCall(request.build())
     }
 
     suspend fun episodes(

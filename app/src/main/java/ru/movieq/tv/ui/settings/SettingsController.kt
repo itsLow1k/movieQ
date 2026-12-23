@@ -69,6 +69,7 @@ import ru.movieq.tv.data.network.NetworkSettings
 import ru.movieq.tv.data.settings.CursorSettings
 import ru.movieq.tv.MovieQApp
 import ru.movieq.tv.data.settings.SearchSourcePreferences
+import ru.movieq.tv.data.settings.HdRezkaFeature
 import ru.movieq.tv.data.settings.SourceSearchMode
 import ru.movieq.tv.data.settings.TorrServerAddMode
 import ru.movieq.tv.data.torrserver.TorrServerClient
@@ -646,6 +647,16 @@ class SettingsController internal constructor(
                 ) {
                     hidePremiumTranslations = !hidePremiumTranslations
                     sourcePreferences.saveHideHdRezkaPremiumTranslations(hidePremiumTranslations)
+                }
+            }
+            val content by remember { sourcePreferences.observeHdRezkaContent() }
+                .collectAsState(sourcePreferences.hdRezkaContentSettings())
+            rows.Group("Подборки и комментарии", HdRezkaFeature.WATCHING.key) {
+                HdRezkaFeature.entries.forEach { feature ->
+                    val enabled = feature in content.enabled
+                    rows.SettingRow(feature.key, feature.label, checked = enabled) {
+                        sourcePreferences.saveHdRezkaFeature(feature, !enabled)
+                    }
                 }
             }
             return

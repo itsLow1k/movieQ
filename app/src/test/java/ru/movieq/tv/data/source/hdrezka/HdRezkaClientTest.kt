@@ -21,6 +21,56 @@ import org.junit.Test
 class HdRezkaClientTest {
     private val origin = "https://catalog.example/".toHttpUrl()
 
+    @Test fun discoveryUsesTheSelectedFilterAndOnlyOpensTitlesFromItsMirror() = runBlocking {
+        val source = client { request ->
+            assertEquals(origin.newBuilder().addQueryParameter("filter", "watching").build(), request.url)
+            "<div id='dle-content'>" + card("/films/12-film.html", "Фильм", "2025") +
+                card("https://other.example/films/13-film.html", "Чужая карточка", "") + "</div>"
+        }
+        val title = source.catalogue("watching").titles.single()
+        assertEquals(origin.resolve("/films/12-film.html"), title.url)
+        assertEquals("2025", title.metadata)
+    }
+
+    @Test fun discoveryRequestsWholePagesAndStopsAtTheAdvertisedEnd() = runBlocking {
+        val source = client { request ->
+            assertEquals("popular", request.url.queryParameter("filter"))
+            when (request.url.encodedPath) {
+                "/" -> (1..18).joinToString("") { card("/films/$it-film.html", "Фильм $it", "") } +
+                    "<a href='/page/2/?filter=popular'>2</a>"
+                "/page/2/" -> card("/films/19-film.html", "Последний фильм", "") +
+                    "<a href='/page/2/?filter=popular'>2</a><a href='/page/3/?filter=watching'>3</a>"
+                else -> error("Unexpected request")
+            }
+        }
+        val first = source.catalogue("popular")
+        val last = source.catalogue("popular", 2)
+        assertEquals(18, first.titles.size)
+        assertTrue(first.hasNext)
+        assertEquals("Последний фильм", last.titles.single().title)
+        assertFalse(last.hasNext)
+    }
+
+    @Test fun commentsUseTheTitleRefererAndRequestedPage() = runBlocking {
+        val title = HdRezkaTitle(origin.resolve("/films/12-film.html")!!, "Фильм", "", "")
+        val source = client { request ->
+            assertEquals("/ajax/get_comments/", request.url.encodedPath)
+            assertEquals("12", request.url.queryParameter("news_id"))
+            assertEquals("2", request.url.queryParameter("cstart"))
+            assertEquals(title.url.toString(), request.header("Referer"))
+            JSONObject().put("success", true).put("has_more", false).put("comments", """
+                <div id='comment-id-31'><article class='b-comment'>
+                <span class='name'>Зритель</span><time>Сегодня</time>
+                <div class='message'><div class='text'>История &amp; герои<br>Хорошая игра.</div></div>
+                </article></div>
+            """.trimIndent()).toString()
+        }
+        val page = source.comments(title, null, 2)
+        assertEquals(HdRezkaComment("comment-id-31", "Зритель", "Сегодня", "История & герои\nХорошая игра."),
+            page.comments.single())
+        assertFalse(page.hasMore)
+    }
+
     @Test fun descriptionDoesNotRequirePoster() {
         val page = Jsoup.parse("""<div class="b-post__description_text">Описание</div>
             <script>sof.tv.initCDNMoviesEvents(12, 4, {});</script>""")
@@ -117,6 +167,15 @@ class HdRezkaClientTest {
             listOf("https://catalog.example/covers/detail.jpg", "https://cdn.example/covers/full.jpg"),
             HdRezkaParser.detailPosters(detail, title.url).map { it.toString() }
         )
+    }
+
+    @Test fun cleartextPostersAreLimitedToThePublicRezkaImageHost() {
+        val cdn = "http://images.rzk.ist/uploads/film.jpg".toHttpUrl()
+        val document = Jsoup.parse("""<meta property="og:image" content="$cdn">""")
+        assertEquals(listOf(cdn), HdRezkaParser.detailPosters(document, origin))
+        assertEquals(cdn, HdRezkaSite.cleartextPosterFallback("https://images.rzk.ist/uploads/film.jpg".toHttpUrl()))
+        assertNull(HdRezkaSite.cleartextPosterFallback("https://images.rzk.ist/uploads/film.jpg?token=private".toHttpUrl()))
+        assertNull(HdRezkaSite.cleartextPosterFallback("https://other.example/uploads/film.jpg".toHttpUrl()))
     }
 
     @Test fun searchPreservesDifferentTitlesAcrossPagesEvenWhenNamesMatch() = runBlocking {

@@ -32,6 +32,9 @@ internal data class HdRezkaDetails(
     val description: String = ""
 )
 
+internal data class HdRezkaComment(val id: String, val author: String, val date: String, val text: String)
+internal data class HdRezkaCommentPage(val comments: List<HdRezkaComment>, val hasMore: Boolean)
+
 internal object HdRezkaParser {
     fun renderedAccessProblem(document: Document, passwordVisible: Boolean, catalogueVisible: Boolean): String? =
         if (passwordVisible && !catalogueVisible) HdRezkaSite.LOGIN_REQUIRED else accessProblem(document)
@@ -116,7 +119,8 @@ internal object HdRezkaParser {
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
         val file = url.pathSegments.last().lowercase()
         if (file.isBlank() || file in setOf("blank.gif", "spacer.gif", "loading.gif", "no-poster.png")) return null
-        return if (url.isHttps) url else url.newBuilder().scheme("https").build()
+        return if (url.isHttps || HdRezkaSite.isCleartextPoster(url)) url
+            else url.newBuilder().scheme("https").build()
     }
 
     private fun title(
@@ -138,7 +142,7 @@ internal object HdRezkaParser {
     fun details(document: Document, title: HdRezkaTitle): HdRezkaDetails {
         val init = document.select("script").firstNotNullOfOrNull { playerInit.find(it.data()) }
         val id = init?.groupValues?.get(2)?.toIntOrNull()
-            ?: titleId.find(title.url.pathSegments.last())?.groupValues?.get(1)?.toIntOrNull()
+            ?: titleId(title.url)
             ?: throw IOException("Не удалось определить ID карточки HDRezka")
         val translations = document.select("#translators-list [data-translator_id], .b-translator__item[data-translator_id]")
             .mapNotNull {
@@ -159,6 +163,25 @@ internal object HdRezkaParser {
         return HdRezkaDetails(title.copy(genres = genres.ifBlank { title.genres }), id, series, translations,
             document.selectFirst(".b-post__description_text, [itemprop=description]")?.text().orEmpty().take(1600))
     }
+
+    fun titleId(url: HttpUrl): Int? =
+        titleId.find(url.pathSegments.last())?.groupValues?.get(1)?.toIntOrNull()
+
+    fun comments(document: Element): List<HdRezkaComment> =
+        document.select(".b-comment").mapNotNull { item ->
+            val text = item.selectFirst(".message > .text, .b-comment__text")?.clone()?.apply {
+                select("script, style, .b-comment").remove()
+            }?.wholeText()?.lineSequence()?.map(String::trim)?.filter(String::isNotEmpty)
+                ?.joinToString("\n").orEmpty()
+            if (text.isBlank()) return@mapNotNull null
+            val author = item.selectFirst(".b-comment__user, .b-comment__author, .name, [itemprop=author]")
+                ?.text().orEmpty()
+            val date = item.selectFirst(".b-comment__time, .b-comment__date, .date, time")?.text().orEmpty()
+            val id = item.id().ifBlank { item.attr("data-id") }.ifBlank {
+                item.closest("[id^=comment-id-]")?.id().orEmpty()
+            }
+            HdRezkaComment(id, author, date, text)
+        }.distinctBy { it.id.ifBlank { "${it.author}\n${it.date}\n${it.text}" } }
 
     fun episodes(html: String): List<HdRezkaEpisode> =
         Jsoup.parseBodyFragment(html).select(".b-simple_episode__item[data-season_id][data-episode_id]")

@@ -7,6 +7,7 @@ internal object HdRezkaSite {
     const val DEFAULT_ORIGIN = "https://rezka.ag/"
     const val LOGIN_REQUIRED = "Требуется авторизация"
     const val BROWSER_REQUIRED = "Требуется проверка в браузере"
+    private const val POSTER_CDN = "images.rzk.ist"
     val presetOrigins = listOf(DEFAULT_ORIGIN, "https://hdrezkavktest.org/", "https://rezka.fi/", "https://hdrezka.me/")
 
     fun choices(saved: Set<String>, current: String, hidden: Set<String>): List<String> =
@@ -48,6 +49,15 @@ internal object HdRezkaSite {
         return url.isHttps && url.host == origin.host && url.port == origin.port &&
             url.username.isEmpty() && url.password.isEmpty()
     }
+
+    fun isCleartextPoster(url: HttpUrl): Boolean =
+        !url.isHttps && url.host == POSTER_CDN && url.port == 80 &&
+            url.username.isEmpty() && url.password.isEmpty() && url.query == null
+
+    fun cleartextPosterFallback(url: HttpUrl): HttpUrl? =
+        if (url.isHttps && url.host == POSTER_CDN && url.port == 443) {
+            url.newBuilder().scheme("http").build().takeIf(::isCleartextPoster)
+        } else null
 
     fun pageOrigin(address: String): HttpUrl? =
         address.toHttpUrlOrNull()

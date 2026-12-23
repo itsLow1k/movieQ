@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.TextStyle
@@ -124,7 +125,8 @@ internal fun TvScreenLabel(
     maxLines: Int = Int.MAX_VALUE,
     align: TextAlign = TextAlign.Start,
     fontFamily: FontFamily? = null,
-    minLines: Int = 1
+    minLines: Int = 1,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null
 ) {
     BasicText(
         text,
@@ -132,6 +134,7 @@ internal fun TvScreenLabel(
         TextStyle(color = color, fontSize = size.sp, fontWeight = weight, textAlign = align, lineHeight = (size + 4).sp, fontFamily = fontFamily),
         minLines = minLines,
         maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = onTextLayout
     )
 }

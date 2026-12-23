@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.TextView
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -38,9 +39,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.ByteArrayOutputStream
 import okio.Buffer
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
 import ru.movieq.tv.data.source.hdrezka.HdRezkaTitle
+import ru.movieq.tv.data.source.hdrezka.HdRezkaCataloguePage
 import ru.movieq.tv.data.source.hdrezka.HdRezkaClient
 import ru.movieq.tv.data.source.hdrezka.HdRezkaPosterLoader
 import org.junit.Assert.*
@@ -49,6 +52,7 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import ru.movieq.tv.data.AppPreferences
+import ru.movieq.tv.data.poster.PosterServices
 import ru.movieq.tv.data.network.ExternalNetwork
 import ru.movieq.tv.data.TorrentHistoryStore
 import ru.movieq.tv.data.source.hdrezka.HdRezkaProgress
@@ -57,11 +61,18 @@ import ru.movieq.tv.data.source.hdrezka.HdRezkaTranslation
 import ru.movieq.tv.domain.model.LibraryEpisode
 import ru.movieq.tv.data.settings.SearchSourcePreferences
 import ru.movieq.tv.data.settings.SourceSearchMode
+import ru.movieq.tv.data.settings.HdRezkaFeature
+import ru.movieq.tv.data.settings.HdRezkaContentSettings
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
+import ru.movieq.tv.domain.poster.PosterProvider
 import ru.movieq.tv.ui.hdrezka.HdRezkaActivity
 import ru.movieq.tv.ui.hdrezka.HdRezkaPosterGrid
 import ru.movieq.tv.ui.hdrezka.HdRezkaResults
+import ru.movieq.tv.ui.main.HdRezkaShelf
+import ru.movieq.tv.ui.main.HdRezkaShelfRow
+import ru.movieq.tv.ui.main.HdRezkaShelfWindow
+import ru.movieq.tv.ui.main.hdRezkaShelves
 import ru.movieq.tv.ui.settings.HdRezkaDomainsDialog
 import ru.movieq.tv.ui.settings.HdRezkaLoginDialog
 import ru.movieq.tv.ui.settings.SettingsController
@@ -84,7 +95,7 @@ class HdRezkaModeUiTest {
         private val keys = listOf(
             "interaction_mode", "hdrezka_origin", "hdrezka_origins", "hdrezka_hidden_origins",
             "hdrezka_hide_premium_qualities", "hdrezka_hide_premium_translations", "hdrezka_origin_manual"
-        )
+        ) + HdRezkaFeature.entries.map { it.key }
         private lateinit var saved: Map<String, *>
         private var previousResults: HdRezkaResults? = null
         private val prefs get() = context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE)
@@ -96,6 +107,8 @@ class HdRezkaModeUiTest {
             assertTrue(prefs.edit().apply {
                 keys.forEach(::remove)
                 putString("interaction_mode", SourceSearchMode.HD_REZKA.name)
+                putBoolean(HdRezkaFeature.WATCHING.key, false)
+                putBoolean(HdRezkaFeature.POPULAR.key, false)
             }.commit())
         }
 
@@ -115,6 +128,261 @@ class HdRezkaModeUiTest {
     }
 
     @get:Rule val rules: RuleChain = RuleChain.outerRule(seed).around(compose)
+
+    @Test fun delayedHdRezkaShelfDoesNotMoveTheFocusedRow() {
+        val origin = "https://shelf-focus-fixture.invalid/".toHttpUrl()
+        val client = HdRezkaClient(origin)
+        val posters = HdRezkaPosterLoader()
+        val watching = HdRezkaShelf(HdRezkaFeature.WATCHING, client, posters)
+        val popular = HdRezkaShelf(HdRezkaFeature.POPULAR, client, posters)
+        fun title(id: Int, name: String) = HdRezkaTitle(origin.resolve("/films/$id-film.html")!!, name, "", "")
+        val watchingTitle = title(1, "Ожидавшийся фильм")
+        val secondPopular = title(3, "Второй популярный фильм")
+        val activity = compose.activity
+        compose.runOnUiThread {
+            popular.window = HdRezkaShelfWindow(HdRezkaCataloguePage(
+                listOf(title(2, "Первый популярный фильм"), secondPopular), hasNext = false))
+            activity.setContent {
+                Column {
+                    HdRezkaShelfRow(watching, false, null, popular.focusTarget) { _, _ -> }
+                    HdRezkaShelfRow(popular, false, watching.focusTarget, null) { _, _ -> }
+                }
+            }
+        }
+        val tile = compose.onNode(hasText(secondPopular.title) and hasClickAction())
+        tile.performSemanticsAction(SemanticsActions.RequestFocus)
+        val tileTop = tile.assertIsFocused().fetchSemanticsNode().positionInRoot.y
+        compose.runOnIdle { watching.window = HdRezkaShelfWindow(HdRezkaCataloguePage(listOf(watchingTitle), hasNext = false)) }
+        assertEquals(tileTop, tile.assertIsFocused().fetchSemanticsNode().positionInRoot.y, 1f)
+
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNode(hasText(watchingTitle.title) and hasClickAction()).assertIsFocused()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+        tile.assertIsFocused()
+    }
+
+    @Test fun shelfPagingReplacesTilesAndKeepsFocusAcrossRetryAndReturn() {
+        val origin = "https://shelf-pages-fixture.invalid/"
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val secondPageAttempts = java.util.concurrent.atomic.AtomicInteger()
+        val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
+        val previousClient = clientField.get(ExternalNetwork)
+        fun card(id: Int) = """<div class="b-content__inline_item"><div class="b-content__inline_item-link">
+            <a href="/films/$id-film.html">Видео №$id</a></div></div>"""
+        val fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val correctFilter = request.url.queryParameter("filter") == "popular"
+            val (code, body) = when {
+                !correctFilter -> 404 to ""
+                request.url.encodedPath == "/" -> 200 to
+                    (1..15).joinToString("", transform = ::card).plus("<a href='/page/2/?filter=popular'>2</a>")
+                secondPageAttempts.incrementAndGet() == 1 -> 503 to ""
+                else -> 200 to (card(16) + "<a href='/page/2/?filter=popular'>2</a>")
+            }
+            if (correctFilter) requests.add(request.url.encodedPath)
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(code).message("Fixture").body(body.toResponseBody()).build()
+        }.build()
+        val activity = compose.activity
+        val row = compose.onNodeWithTag("hdrezka-popular-tiles")
+        val next = compose.onNodeWithTag("hdrezka-popular-next")
+        val previous = compose.onNodeWithTag("hdrezka-popular-previous")
+        fun tile(id: Int) = hasText("Видео №$id") and hasClickAction()
+        fun waitForFocused(id: Int) {
+            compose.waitUntil(5_000) { compose.onAllNodes(tile(id) and isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        }
+        try {
+            clientField.set(ExternalNetwork, fixture)
+            compose.runOnUiThread {
+                activity.setContent {
+                    val shelves = hdRezkaShelves(HdRezkaContentSettings(origin, setOf(HdRezkaFeature.POPULAR)))
+                    HdRezkaShelfRow(shelves.single(), false, null, null) { _, _ -> }
+                }
+            }
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("hdrezka-popular-tiles").fetchSemanticsNodes().isNotEmpty() }
+            row.performScrollToIndex(12)
+            compose.onNode(tile(12)).performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            next.assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            waitForFocused(13)
+            compose.onNode(tile(12)).assertDoesNotExist()
+            assertEquals(listOf("/"), requests.toList())
+
+            next.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag("hdrezka-popular-next") and hasText("Повторить")).fetchSemanticsNodes().isNotEmpty()
+            }
+            next.assertIsFocused()
+            compose.onNode(tile(13)).assertExists()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            waitForFocused(16)
+            next.assertDoesNotExist()
+            compose.onNode(tile(13)).assertDoesNotExist()
+
+            previous.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            waitForFocused(13)
+            previous.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            waitForFocused(1)
+            assertEquals(listOf("/", "/page/2/", "/page/2/", "/"), requests.toList())
+        } finally {
+            clientField.set(ExternalNetwork, previousClient)
+        }
+    }
+
+    @Test fun shelvesAndCommentsRespectSettingsAndRemoteNavigation() {
+        val origin = "https://discovery-fixture.invalid/"
+        val synopsis = "Команда возвращается домой по маршруту, которого нет на карте. ".repeat(10).trim()
+        val poster = Bitmap.createBitmap(240, 360, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(poster)
+        canvas.drawColor(0xFF3D4770.toInt())
+        val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFBC81.toInt() }
+        canvas.drawCircle(156f, 128f, 68f, ink)
+        ink.color = 0xFF90E1E0.toInt()
+        canvas.drawRect(0f, 247f, 240f, 360f, ink)
+        val picture = ByteArrayOutputStream().also { poster.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        poster.recycle()
+        val artwork = PosterServices.get(context).store
+        var savedArtwork = artwork.state.value
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<okhttp3.HttpUrl>()
+        val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
+        val previousClient = clientField.get(ExternalNetwork)
+        val fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            requests.add(url)
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("Fixture")
+            if (url.encodedPath == "/art.png") return@addInterceptor response.body(picture.toResponseBody()).build()
+            val body = when (url.encodedPath) {
+                "/ajax/get_comments/" -> {
+                    val first = url.queryParameter("cstart") == "1"
+                    val text = if (first) "Отзыв зрителя" else "Следующий отзыв"
+                    """{"success":true,"has_more":$first,"comments":"<div class='b-comment'><div class='message'><div class='text'>$text</div></div></div>"}"""
+                }
+                "/films/23-movie.html" -> """<h1 class="b-post__title">Карточка фильма</h1>
+                    <meta property="og:image" content="/art.png">
+                    <div class="b-post__description_text">$synopsis</div>
+                    <script>sof.tv.initCDNMoviesEvents(23, 4, {});</script>"""
+                "/ajax/get_cdn_series/" -> """{"success":true,"url":"[720p]https://discovery-fixture.invalid/video.m3u8"}"""
+                else -> {
+                    val title = if (url.queryParameter("filter") == "popular") "Популярный фильм" else "Актуальный фильм"
+                    """<div id="dle-content"><div class="b-content__inline_item"><div class="b-content__inline_item-link">
+                        <a href="/films/23-movie.html">$title</a></div>
+                        <div class="b-content__inline_item-cover"><img src="/art.png"></div></div></div>"""
+                }
+            }
+            response.body(body.toResponseBody()).build()
+        }.build()
+        val preferences = SearchSourcePreferences(context)
+        val model = MainActivity::class.java.getDeclaredField("viewModel").apply { isAccessible = true }
+            .get(compose.activity) as MovieQViewModel
+        val settings = MainActivity::class.java.getDeclaredField("settingsController").apply { isAccessible = true }
+            .get(compose.activity) as SettingsController
+        val monitor = instrumentation.addMonitor(HdRezkaActivity::class.java.name, null, false)
+        try {
+            clientField.set(ExternalNetwork, fixture)
+            runBlocking { artwork.update {
+                savedArtwork = it
+                it.copy(provider = PosterProvider.CINEMETA, enabled = true)
+            } }
+            compose.runOnIdle {
+                settings.destroyRuTrackerAvailabilityCheck()
+                preferences.selectHdRezkaOrigin(origin)
+                preferences.saveHdRezkaFeature(HdRezkaFeature.WATCHING, true)
+                preferences.saveHdRezkaFeature(HdRezkaFeature.COMMENTS, false)
+                model.setRuTrackerSiteCheckState(false, true)
+            }
+            val watching = compose.onNode(hasText("Актуальный фильм") and hasClickAction())
+            compose.waitUntil(5_000) { watching.isDisplayed() }
+            compose.onNodeWithTag("hdrezka-shelf-popular").assertDoesNotExist()
+            assertFalse(requests.any { it.queryParameter("filter") == "popular" })
+
+            compose.onNodeWithTag("main-settings").performClick()
+            val popularSetting = compose.onNode(hasText("Популярное") and hasClickAction())
+            popularSetting.performScrollTo().assertIsOff().performClick()
+            popularSetting.assertIsOn()
+            val commentsSetting = compose.onNode(hasText("Комментарии") and hasClickAction())
+            commentsSetting.performScrollTo().assertIsOff()
+            compose.onNode(hasText("Готово") and hasClickAction()).performClick()
+
+            val popular = compose.onNode(hasText("Популярный фильм") and hasClickAction())
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("Популярный фильм") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+            }
+            watching.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            popular.assertIsFocused()
+            captureTitleCard("hdrezka-shelves")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            val detail = instrumentation.waitForMonitorWithTimeout(monitor, 5_000)
+            assertTrue(detail is HdRezkaActivity)
+            compose.waitUntil(5_000) { compose.onNodeWithTag("hdrezka-catalog").isDisplayed() }
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag("hdrezka-play") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            val play = compose.onNodeWithTag("hdrezka-play")
+            play.performSemanticsAction(SemanticsActions.RequestFocus)
+            play.assertIsFocused()
+            compose.waitUntil(5_000) { compose.onNodeWithTag("torrent-poster-image").isDisplayed() }
+            captureTitleCard("hdrezka-film")
+            compose.onNodeWithTag("hdrezka-track-picker").assertDoesNotExist()
+            val parameters = compose.onNodeWithTag("hdrezka-parameters")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            parameters.assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.onNodeWithTag("hdrezka-tab-quality").assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            parameters.assertIsFocused()
+            val read = compose.onNodeWithText("Подробнее")
+            read.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.onNodeWithTag("title-full-description").assertTextEquals(synopsis).assertIsDisplayed()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            read.assertIsFocused()
+            val more = compose.onNodeWithTag("title-more")
+            more.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.onNodeWithTag("hdrezka-open-comments").assertDoesNotExist()
+            assertFalse(requests.any { it.encodedPath == "/ajax/get_comments/" })
+
+            compose.runOnIdle { preferences.saveHdRezkaFeature(HdRezkaFeature.COMMENTS, true) }
+            val comments = compose.onNodeWithTag("hdrezka-open-comments")
+            comments.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.waitUntil(5_000) { compose.onNodeWithText("Отзыв зрителя").isDisplayed() }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.onNodeWithTag("hdrezka-comments-list").assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.onNodeWithTag("hdrezka-comments-more").assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.waitUntil(5_000) { compose.onNodeWithText("Следующий отзыв").isDisplayed() }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            comments.assertIsFocused()
+            assertEquals(listOf("1", "2"), requests.filter { it.encodedPath == "/ajax/get_comments/" }
+                .map { it.queryParameter("cstart") })
+            val dismissActions = hasText("Назад") and hasAnyAncestor(androidx.compose.ui.test.isDialog())
+            compose.onNode(dismissActions).performSemanticsAction(SemanticsActions.OnClick)
+            more.assertIsFocused()
+            compose.onNodeWithTag("hdrezka-setup-back").performSemanticsAction(SemanticsActions.OnClick)
+            val returnedToTile = hasText("Популярный фильм") and hasClickAction() and isFocused()
+            compose.waitUntil(5_000) { compose.onAllNodes(returnedToTile).fetchSemanticsNodes().isNotEmpty() }
+
+            compose.runOnIdle { preferences.saveHdRezkaFeature(HdRezkaFeature.WATCHING, false) }
+            compose.onNodeWithTag("hdrezka-shelf-watching").assertDoesNotExist()
+            assertEquals(1, requests.count { it.queryParameter("filter") == "watching" })
+            compose.runOnIdle { model.selectSource(SourceSearchMode.JACRED, false) }
+            compose.onNodeWithTag("hdrezka-shelf-watching").assertDoesNotExist()
+            compose.onNodeWithTag("hdrezka-shelf-popular").assertDoesNotExist()
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            clientField.set(ExternalNetwork, previousClient)
+            runBlocking { artwork.update { savedArtwork } }
+        }
+    }
 
     @Test fun aVisibleWebsitePausesBackgroundRenderingChecks() {
         instrumentation.runOnMainSync { HdRezkaBrowserSession.beginVisibleBrowser() }
@@ -368,6 +636,32 @@ class HdRezkaModeUiTest {
             listOf(mirrorPoster.toString(), cdnPoster.toString(), page.toString(), "${origin}detail-poster.jpg"),
             requested
         )
+    }
+
+    @Test fun rezkaPosterCdnTimeoutCanRecoverWithoutLoadingTheTitlePage() = runBlocking {
+        val origin = "https://poster-fixture.invalid/".toHttpUrl()
+        val cdn = "https://images.rzk.ist/uploads/film.png".toHttpUrl()
+        val image = java.io.ByteArrayOutputStream().use { output ->
+            val bitmap = Bitmap.createBitmap(32, 48, Bitmap.Config.ARGB_8888)
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            bitmap.recycle()
+            output.toByteArray()
+        }
+        val requested = mutableListOf<okhttp3.HttpUrl>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requested.add(request.url)
+            assertEquals(cdn.host, request.url.host)
+            if (request.url.isHttps) throw java.net.SocketTimeoutException("HTTPS unavailable")
+            assertNull(request.header("Cookie"))
+            assertNull(request.header("Referer"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("Fixture").body(image.toResponseBody()).build()
+        }.build()
+        val title = HdRezkaTitle(origin.resolve("/films/12-film.html")!!, "Фильм", "", "", listOf(cdn))
+        val client = HdRezkaClient(origin, http)
+        assertEquals(32, HdRezkaPosterLoader().load(title, client, allowDetailLookup = false)?.width)
+        assertEquals(listOf(cdn, "http://images.rzk.ist/uploads/film.png".toHttpUrl()), requested)
     }
 
     private fun withCleanHdRezkaCredentials(block: (SharedPreferences) -> Unit) {
@@ -704,13 +998,16 @@ class HdRezkaModeUiTest {
             HdRezkaTitle("https://fixture.example/series/2-series.html".toHttpUrl(), "Сериал два", "2024", "Сериал")
         )
         val bitmap = Bitmap.createBitmap(32, 48, Bitmap.Config.ARGB_8888)
+        val artwork = mutableStateOf(true)
+        val requests = java.util.concurrent.atomic.AtomicInteger()
         var selected: HdRezkaTitle? = null
         compose.runOnUiThread {
             compose.activity.setContent {
                 val focus = remember { FocusRequester() }
                 HdRezkaPosterGrid(titles, rememberLazyGridState(), 0, focus, loadPoster = {
+                    requests.incrementAndGet()
                     if (it == titles[0]) bitmap else null
-                }) { _, title -> selected = title }
+                }, artwork = artwork.value) { _, title -> selected = title }
                 LaunchedEffect(Unit) {
                     withFrameNanos { }
                     focus.requestFocus()
@@ -724,6 +1021,17 @@ class HdRezkaModeUiTest {
         compose.onNodeWithText("Сериал два").assertIsFocused()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.runOnIdle { assertEquals(titles[1], selected) }
+        val count = requests.get()
+        compose.runOnIdle { artwork.value = false }
+        compose.onNodeWithTag("hdrezka-poster-image", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("hdrezka-poster-placeholder", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Сериал два").assertIsFocused()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.runOnIdle {
+            assertEquals(titles[0], selected)
+            assertEquals(count, requests.get())
+        }
     }
 
     @Test fun catalogueFavoritesAndPlaybackAppearInSharedLibrary() {
@@ -784,40 +1092,42 @@ class HdRezkaModeUiTest {
                 compose.onAllNodes(hasText(title) and isFocused()).fetchSemanticsNodes().isNotEmpty()
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            captureTitleCard("hdrezka-search-grid")
             compose.waitUntil(5_000) { runBlocking { library.getTorrentLibraryAsync().any { it.item == item && it.favorite } } }
             poster.performClick()
             val variants = hasTestTag("hdrezka-track-choice")
             fun waitForChoiceFocus(text: String) = compose.waitUntil(5_000) {
                 compose.onAllNodes(variants and hasText(text) and isFocused()).fetchSemanticsNodes().isNotEmpty()
             }
+            fun clickRemote(node: SemanticsNodeInteraction) {
+                node.performSemanticsAction(SemanticsActions.RequestFocus)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            }
+            val back = compose.onNodeWithTag("hdrezka-setup-back")
+            val series = compose.onNode(variants and hasText("Серия 1"))
+            compose.waitUntil(5_000) { series.isDisplayed() }
+            back.performSemanticsAction(SemanticsActions.RequestFocus)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             waitForChoiceFocus("Серия 1")
-            compose.onNodeWithText("Искать в другом источнике").performClick()
-            compose.onNode(hasText(query) and hasAnyAncestor(androidx.compose.ui.test.isDialog())).assertIsDisplayed()
+            captureTitleCard("hdrezka-series")
+
+            val more = compose.onNodeWithTag("title-more")
+            clickRemote(more)
+            clickRemote(compose.onNodeWithText("Искать в другом источнике"))
+            compose.onNodeWithTag("related-RuTracker").assertIsFocused()
+            compose.onNodeWithText(query).assertIsDisplayed()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            waitForChoiceFocus("Серия 1")
-            val audioTab = compose.onNodeWithTag("hdrezka-tab-audio")
-            val qualityTab = compose.onNodeWithTag("hdrezka-tab-quality")
-            audioTab.assertIsNotEnabled()
-            qualityTab.assertIsNotEnabled()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            waitForChoiceFocus("Сезон 1")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            compose.onNodeWithTag("hdrezka-setup-back").assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            compose.onNodeWithTag("hdrezka-tab-seasons").assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            waitForChoiceFocus("Сезон 1")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("Серия 1")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            compose.onNodeWithText("Искать в другом источнике").assertIsFocused()
+            val dismissActions = hasText("Назад") and hasAnyAncestor(androidx.compose.ui.test.isDialog())
+            compose.onNode(dismissActions).performSemanticsAction(SemanticsActions.OnClick)
+            more.assertIsFocused()
+
+            series.performSemanticsAction(SemanticsActions.RequestFocus)
             waitForChoiceFocus("Серия 1")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            compose.onNodeWithTag("hdrezka-tab-episodes").assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            compose.onNodeWithTag("hdrezka-tab-episodes").assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            compose.onNodeWithTag("hdrezka-tab-seasons").assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            val seasons = compose.onNodeWithTag("hdrezka-tab-seasons")
+            seasons.assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             waitForChoiceFocus("Сезон 1")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             waitForChoiceFocus("Сезон 4")
@@ -827,67 +1137,30 @@ class HdRezkaModeUiTest {
             waitForChoiceFocus("Серия 3")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             val play = compose.onNodeWithTag("hdrezka-play")
-            val back = compose.onNodeWithTag("hdrezka-setup-back")
-            waitForChoiceFocus("Студия")
+            val parameters = compose.onNodeWithTag("hdrezka-parameters")
             assertTrue(studioRequested.await(5, TimeUnit.SECONDS))
             play.assertIsNotEnabled()
+            clickRemote(parameters)
+            val audioTab = compose.onNodeWithTag("hdrezka-tab-audio")
+            val qualityTab = compose.onNodeWithTag("hdrezka-tab-quality")
+            audioTab.assertIsFocused()
             compose.onNode(variants and hasText("Дубляж")).assertDoesNotExist()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            waitForChoiceFocus("Серия 3")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("Студия")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            waitForChoiceFocus("Оригинал")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            waitForChoiceFocus("1080p")
+            clickRemote(compose.onNode(variants and hasText("Оригинал")))
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag("hdrezka-play") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
             releaseStudio.countDown()
-            compose.onNode(hasTestTag("hdrezka-tab-audio") and hasText("Оригинал")).assertIsDisplayed()
-            play.assertIsNotFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            waitForChoiceFocus("Оригинал")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            waitForChoiceFocus("Серия 3")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            waitForChoiceFocus("Сезон 4")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            play.assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            compose.onNodeWithTag("hdrezka-tab-seasons").assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            play.assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            waitForChoiceFocus("Сезон 4")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("Серия 3")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("Оригинал")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("1080p")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("1080p")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            waitForChoiceFocus("Оригинал")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            waitForChoiceFocus("1080p")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            qualityTab.assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            back.assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            qualityTab.assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            compose.onNode(variants and hasText("1080p")).assertIsFocused().assertIsSelected()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            clickRemote(qualityTab)
             val low = compose.onNode(variants and hasText("720p"))
-            low.assertIsFocused()
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            clickRemote(low)
             low.assertIsSelected()
-            play.assertIsFocused()
+            play.assertIsNotFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            parameters.assertIsFocused()
             play.assertTextContains("Смотреть", substring = true)
             compose.onNodeWithTag("hdrezka-restart").assertDoesNotExist()
             assertFalse(runBlocking { item in library.getLaunchedTorrentsAsync() })
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            clickRemote(play)
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("hdrezka-catalog").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("hdrezka-resume-dialog").assertIsDisplayed()
             compose.onNodeWithTag("hdrezka-resume-continue").assertTextContains("00:30", substring = true).performClick()
@@ -928,7 +1201,7 @@ class HdRezkaModeUiTest {
             fun openFromLibrary(node: SemanticsNodeInteraction): Intent {
                 val monitor = instrumentation.addMonitor(HdRezkaActivity::class.java.name, null, false)
                 try {
-                    node.performClick()
+                    node.performSemanticsAction(SemanticsActions.OnClick)
                     val activity = instrumentation.waitForMonitorWithTimeout(monitor, 5_000)
                     assertTrue(activity is HdRezkaActivity)
                     // Read the extras on the main thread after the activity has finished starting.
@@ -951,9 +1224,10 @@ class HdRezkaModeUiTest {
             assertEquals(3, continued.getIntExtra("continue_episode", -1))
             // Wait until the previous activity has actually relinquished its window before clicking the shelf.
             compose.waitUntil(8_000) {
-                compose.runOnUiThread { compose.activity.hasWindowFocus() } && compose.onNode(recentShow).isDisplayed()
+                compose.runOnUiThread { compose.activity.hasWindowFocus() } &&
+                    compose.onAllNodes(recentShow).fetchSemanticsNodes().isNotEmpty()
             }
-            val reopened = openFromLibrary(compose.onNode(recentShow))
+            val reopened = openFromLibrary(compose.onNode(recentShow and hasClickAction()))
             assertFalse(reopened.getBooleanExtra("continue_watching", false))
             assertFalse(reopened.hasExtra("continue_season"))
             assertFalse(reopened.hasExtra("continue_episode"))

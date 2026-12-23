@@ -59,8 +59,15 @@ class HdRezkaRecoveryTest {
             ActivityScenario.launch<HdRezkaActivity>(intent).use { scenario ->
                 waitForFocus(poster)
                 remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                val season = hasTestTag("hdrezka-tab-seasons")
+                compose.waitUntil(8_000) {
+                    compose.onAllNodes(season and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
+                remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
                 waitForFocus(choice and hasText("Серия 1"))
-                remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+                remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+                waitForFocus(season)
+                remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 waitForFocus(choice and hasText("Сезон 1"))
                 remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 waitForFocus(choice and hasText("Сезон 2"))
@@ -70,7 +77,7 @@ class HdRezkaRecoveryTest {
                 // No episode has been started, so playback history cannot restore this season.
                 scenario.recreate()
                 waitForFocus(choice and hasText("Серия 7"))
-                compose.onNodeWithTag("hdrezka-tab-seasons").assertTextContains("Сезон 2")
+                compose.onNodeWithTag("hdrezka-tab-seasons").assertTextContains("Сезон 2", substring = true)
                 compose.onNodeWithTag("hdrezka-setup-back").assertIsDisplayed()
                 compose.onNode(poster).assertDoesNotExist()
 

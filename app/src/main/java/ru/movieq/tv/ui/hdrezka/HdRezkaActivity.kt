@@ -8,17 +8,18 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import ru.movieq.tv.ui.common.TitleArtwork
 import ru.movieq.tv.ui.main.TitleActions
 import ru.movieq.tv.ui.main.TitleButton
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -42,8 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -61,6 +66,7 @@ import ru.movieq.tv.core.logging.AppErrorLogger
 import ru.movieq.tv.data.AppPreferences
 import ru.movieq.tv.data.TorrentHistoryStore
 import ru.movieq.tv.data.settings.SearchSourcePreferences
+import ru.movieq.tv.data.settings.HdRezkaFeature
 import ru.movieq.tv.data.source.hdrezka.HdRezkaClient
 import ru.movieq.tv.data.source.hdrezka.HdRezkaDetails
 import ru.movieq.tv.data.source.hdrezka.HdRezkaEpisode
@@ -81,20 +87,27 @@ import ru.movieq.tv.domain.model.LibraryEpisode
 import ru.movieq.tv.domain.model.TitleDetails
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
-import ru.movieq.tv.ui.common.TvActionButton
 import ru.movieq.tv.ui.common.TvScreenButton
 import ru.movieq.tv.ui.common.TvScreenLabel
 import ru.movieq.tv.ui.common.tvScreen
+import ru.movieq.tv.ui.main.TitleCardHeading
+import ru.movieq.tv.ui.main.TitleMorePanel
+import ru.movieq.tv.ui.main.RememberTitleMetadata
 import ru.movieq.tv.ui.search.AnimatedSearchSpinner
 import ru.movieq.tv.ui.theme.TvLayout
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvPanel
-import ru.movieq.tv.ui.theme.tvDialogPanel
 
 internal class HdRezkaActivity : ComponentActivity() {
+    private enum class CardFocus { BACK, PLAY, PARAMETERS, MORE, RETRY, SEASON, EPISODE }
+
     private class Menu(val heading: String, val title: HdRezkaTitle? = null) {
         var status by mutableStateOf<String?>(null)
         var setup by mutableStateOf<PlaybackSetup?>(null)
+        var failed by mutableStateOf(false)
+        var selection: Bundle? = null
+        var focus: CardFocus? = null
+        var focusedEpisode: HdRezkaEpisode? = null
     }
 
     // Keep only data and the network client, never player callbacks bound to the old Activity.
@@ -144,6 +157,8 @@ internal class HdRezkaActivity : ComponentActivity() {
     private var playbackLaunchJob: Job? = null
     private val library by lazy { AppPreferences(this) }
     private val progress by lazy { HdRezkaProgress(this) }
+    private val sourcePreferences by lazy { SearchSourcePreferences(this) }
+    private val hdRezkaContent by lazy { sourcePreferences.observeHdRezkaContent() }
     private var openedFromLibrary = false
     private var searchQuery = ""
 
@@ -193,7 +208,10 @@ internal class HdRezkaActivity : ComponentActivity() {
             val setup = retained.setup?.takeIf { it.details.title.url == title.url }
             retained.setup = null
             if (setup != null) {
-                menus.add(Menu(title.title, title).also { it.setup = setup })
+                menus.add(Menu(title.title, title).also {
+                    it.setup = setup
+                    it.restoreFocus(selection)
+                })
                 if (selection?.getBoolean(STATE_PLAYER) == true) play(setup, selection.getBoolean(EXTRA_CONTINUE))
             } else {
                 openTitle(title, selection)
@@ -211,9 +229,8 @@ internal class HdRezkaActivity : ComponentActivity() {
             } else {
                 val menu = menus.last()
                 key(menu) {
-                    val setup = menu.setup
-                    if (setup != null) SetupContent(setup)
-                    else MenuContent(menu, showPosters = menu === results)
+                    if (menu.title != null) SetupContent(menu)
+                    else SearchContent(menu)
                 }
             }
         }
@@ -229,6 +246,11 @@ internal class HdRezkaActivity : ComponentActivity() {
         val title = menu.title ?: return
         outState.putString(EXTRA_TITLE_URL, title.url.toString())
         outState.putString(EXTRA_TITLE_NAME, title.title)
+        menu.focus?.let { outState.putString(STATE_CARD_FOCUS, it.name) }
+        menu.focusedEpisode?.let {
+            outState.putInt(STATE_FOCUSED_SEASON, it.season)
+            outState.putInt(STATE_FOCUSED_EPISODE, it.number)
+        }
         outState.putBoolean(STATE_PLAYER, playback != null)
         outState.putBoolean(EXTRA_CONTINUE, playback?.continueWatching
             ?: (setup?.loading != false && intent.getBooleanExtra(EXTRA_CONTINUE, false)))
@@ -317,7 +339,15 @@ internal class HdRezkaActivity : ComponentActivity() {
         )
     }
 
-    private fun openTitle(title: HdRezkaTitle, selection: Bundle? = null) = load(title) { menu ->
+    private fun Menu.restoreFocus(selection: Bundle?) {
+        focus = CardFocus.entries.find { it.name == selection?.getString(STATE_CARD_FOCUS) }
+        if (selection?.containsKey(STATE_FOCUSED_SEASON) == true) {
+            focusedEpisode = HdRezkaEpisode(selection.getInt(STATE_FOCUSED_SEASON), selection.getInt(STATE_FOCUSED_EPISODE))
+        }
+    }
+
+    private fun openTitle(title: HdRezkaTitle, selection: Bundle? = null, existing: Menu? = null) =
+        load(title, selection, existing) { menu ->
         val details = client.details(title)
         val preferences = SearchSourcePreferences(this)
         val setup = PlaybackSetup(details, details.translations.first(),
@@ -464,129 +494,267 @@ internal class HdRezkaActivity : ComponentActivity() {
         if (translation in this) listOf(translation) + filterNot { it == translation } else this
 
     @Composable
-    private fun SetupContent(setup: PlaybackSetup) {
-        val title = setup.details.title
+    private fun SetupContent(menu: Menu) {
+        val setup = menu.setup
+        val title = setup?.details?.title ?: checkNotNull(menu.title)
+        val details = remember(title) { TitleDetails.from(title.libraryItem()) }
+        RememberTitleMetadata(details) {}
         val artwork by PosterServices.get(this).settings.collectAsState()
-        val poster by key(title, artwork.isEnabled) {
-            produceState<Bitmap?>(null) {
-                if (!artwork.isEnabled) return@produceState
-                val image = posterLoader.load(title, client) ?: return@produceState
+        val detailsReady = setup != null
+        val poster by key(title.url, artwork.isEnabled) {
+            produceState<Bitmap?>(null, title, detailsReady) {
+                if (!artwork.isEnabled || value != null) return@produceState
+                val image = posterLoader.load(title, client, allowDetailLookup = detailsReady) ?: return@produceState
                 value = image
                 PosterServices.get(this@HdRezkaActivity).rememberCatalogPoster(title.url.encodedPath, image)
             }
         }
-        val backFocus = remember { FocusRequester() }
-        val playFocus = remember { FocusRequester() }
-        val activeTabFocus = remember { FocusRequester() }
-        val canPlay = setup.quality != null && !setup.loading
-        Row(
-            Modifier.tvScreen().padding(horizontal = 4.dp, vertical = 3.dp)
-                .testTag("hdrezka-catalog"),
-            horizontalArrangement = Arrangement.spacedBy(TvLayout.columnGap)
-        ) {
-            Column(
-                Modifier.weight(.42f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TvActionButton(
-                    "Назад",
-                    Modifier.focusRequester(backFocus).focusProperties {
-                        down = if (canPlay) playFocus else activeTabFocus
-                        right = activeTabFocus
-                    }.testTag("hdrezka-setup-back"),
-                    onClick = ::goBack
-                )
-                Row(
-                    Modifier.fillMaxWidth().tvDialogPanel().padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (artwork.isEnabled) TitleArtwork(poster, Modifier.size(88.dp, 132.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val context = setup.episode?.let { "Сезон ${it.season} · Серия ${it.number}" }
-                            ?: listOf(title.type, title.metadata).filter(String::isNotBlank).joinToString(" · ")
-                        TrackText(listOf("HDRezka", context).filter(String::isNotBlank).joinToString(" · "),
-                            14, color = TvScreenColors.accent, lines = 2)
-                        TrackText(title.title, 24, weight = FontWeight.SemiBold, lines = 2)
-                        if (setup.details.description.isNotBlank()) {
-                            TrackText(setup.details.description, 14, color = TvScreenColors.secondaryText, lines = 2)
+        val back = remember { FocusRequester() }
+        val play = remember { FocusRequester() }
+        val parameters = remember { FocusRequester() }
+        val more = remember { FocusRequester() }
+        val retry = remember { FocusRequester() }
+        val episode = remember { FocusRequester() }
+        val season = remember { FocusRequester() }
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        var opened by remember { mutableStateOf(false) }
+        var showParameters by remember { mutableStateOf(false) }
+        var showMore by remember { mutableStateOf(false) }
+        var previousAction by remember { mutableStateOf(back) }
+        var focusedEpisode by remember { mutableStateOf(menu.focusedEpisode) }
+        val restore = remember { menu.focus }
+        val canPlay = setup?.quality != null && !setup.loading
+        val canEdit = setup?.availableTranslations?.isNotEmpty() == true
+        val isSeries = setup?.details?.isSeries ?: title.url.encodedPath.startsWith("/series/")
+        val hasEpisodes = setup?.episodes?.isNotEmpty() == true
+        val status = when {
+            setup == null -> menu.status
+            setup.loading && isSeries && !hasEpisodes -> "Загружаем сезоны и серии…"
+            setup.loading -> "Загружаем параметры просмотра…"
+            setup.notice != null -> setup.notice
+            isSeries && setup.episode == null -> "Выберите серию"
+            else -> null
+        }
+        val failed = if (setup == null) menu.failed else !setup.loading && setup.notice != null
+        val canRetry = failed && (setup == null || !canPlay && (!hasEpisodes || setup.episode != null))
+        val selected = setup?.episode
+        val context = listOfNotNull(
+            selected?.let { "Сезон ${it.season} · Серия ${it.number}" },
+            setup?.translation?.title?.takeIf { canEdit },
+            setup?.quality?.title
+        ).joinToString(" · ")
+        val saved = if (setup != null && (!isSeries || selected != null)) {
+            progress.position(TorrentHistoryStore.itemKey(title.libraryItem(selected)))
+        } else 0L
+        val fallback = when {
+            canPlay -> play
+            hasEpisodes -> episode
+            canEdit -> parameters
+            canRetry -> retry
+            else -> back
+        }
+        LaunchedEffect(windowFocused, hasEpisodes, canPlay, canEdit, canRetry) {
+            if (opened || !windowFocused) return@LaunchedEffect
+            val target = when (restore) {
+                CardFocus.PLAY -> play.takeIf { canPlay }
+                CardFocus.PARAMETERS -> parameters.takeIf { canEdit }
+                CardFocus.EPISODE -> episode.takeIf { hasEpisodes }
+                CardFocus.SEASON -> season.takeIf { hasEpisodes }
+                CardFocus.MORE -> more
+                CardFocus.RETRY -> retry.takeIf { canRetry }
+                CardFocus.BACK -> back
+                null -> fallback
+            }
+            if (target != null || failed || setup?.loading == false) {
+                withFrameNanos { }
+                (target ?: fallback).requestFocus()
+                opened = true
+            }
+        }
+        LaunchedEffect(canRetry, canPlay, canEdit, windowFocused) {
+            if (opened && windowFocused && !showParameters && !showMore) {
+                val lost = when (menu.focus) {
+                    CardFocus.PLAY -> !canPlay
+                    CardFocus.PARAMETERS -> !canEdit
+                    CardFocus.RETRY -> !canRetry
+                    else -> false
+                }
+                if (lost) {
+                    withFrameNanos { }
+                    fallback.requestFocus()
+                }
+            }
+        }
+
+        BoxWithConstraints(Modifier.fillMaxSize().background(TvScreenColors.screenBackdrop).testTag("hdrezka-catalog")) {
+            val compact = maxHeight < 450.dp
+            val horizontal = maxWidth * .05f
+            val vertical = maxHeight * .05f
+            val episodesWidth = maxWidth * if (compact) .31f else .34f
+            val gap = if (compact) 8.dp else 14.dp
+            val knownType = title.type.ifBlank {
+                when (title.url.pathSegments.firstOrNull()) {
+                    "series" -> "Сериал"
+                    "films" -> "Фильм"
+                    "cartoons", "animation" -> "Мультфильм"
+                    "anime" -> "Аниме"
+                    else -> if (isSeries) "Сериал" else ""
+                }
+            }
+            val metadata = listOf("HDRezka", knownType, title.metadata).filter(String::isNotBlank).distinct()
+                .joinToString(" · ")
+            Column(Modifier.fillMaxSize().padding(horizontal = horizontal, vertical = vertical),
+                verticalArrangement = Arrangement.spacedBy(gap)) {
+                TitleButton("Назад", Modifier.focusRequester(back).focusProperties {
+                    down = when {
+                        canPlay -> play
+                        canRetry -> retry
+                        canEdit -> parameters
+                        else -> more
+                    }
+                    if (hasEpisodes) right = episode
+                }.onFocusChanged {
+                    if (it.isFocused) {
+                        menu.focus = CardFocus.BACK
+                        previousAction = back
+                    }
+                }.testTag("hdrezka-setup-back"), onClick = ::goBack)
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    if (artwork.isEnabled) {
+                        val width = if (compact) 82.dp else 144.dp
+                        TitleArtwork(poster, Modifier.size(width, width * 1.5f))
+                    }
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                        TitleCardHeading(title.title, metadata, setup?.details?.description.orEmpty(), compact,
+                            Modifier.weight(1f, fill = false).height(if (compact) 134.dp else 192.dp).fillMaxWidth(),
+                            descriptionLines = if (compact) 1 else if (isSeries) 2 else 3, bounded = true)
+                        Column(Modifier.widthIn(max = 370.dp).fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
+                            Row(Modifier.fillMaxWidth().height(46.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                val position = if (saved > 0) "Остановились на ${playbackTime(saved)}" else null
+                                val displayStatus = status.takeUnless { showParameters }
+                                val summary = listOfNotNull(context.takeIf(String::isNotBlank), displayStatus ?: position)
+                                    .joinToString("\n")
+                                if (summary.isNotBlank()) {
+                                    TrackText(summary, 15, Modifier.weight(1f).testTag("hdrezka-status")
+                                        .semantics { liveRegion = LiveRegionMode.Polite },
+                                        color = if (failed && displayStatus != null) TvScreenColors.error
+                                                else TvScreenColors.secondaryText, lines = 2)
+                                }
+                                if (canRetry && !showParameters) {
+                                    TitleButton("Повторить", Modifier.focusRequester(retry)
+                                        .onFocusChanged {
+                                            if (it.isFocused) {
+                                                menu.focus = CardFocus.RETRY
+                                                previousAction = retry
+                                            }
+                                        }) {
+                                        if (setup == null || isSeries && !hasEpisodes) {
+                                            setup?.loading = true
+                                            openTitle(checkNotNull(menu.title), menu.selection, menu)
+                                        } else selectOptions(setup)
+                                    }
+                                }
+                            }
+                            HdRezkaPlayButton(canPlay, Modifier.fillMaxWidth().focusRequester(play)
+                                .focusProperties {
+                                    if (hasEpisodes) right = episode
+                                    down = if (canEdit) parameters else more
+                                }.onFocusChanged {
+                                    if (it.isFocused) {
+                                        menu.focus = CardFocus.PLAY
+                                        previousAction = play
+                                    }
+                                }) { setup?.let { play(it) } }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TitleButton("Параметры", Modifier.weight(1f).focusRequester(parameters)
+                                    .focusProperties {
+                                        right = more
+                                        if (canPlay) up = play
+                                    }.onFocusChanged {
+                                        if (it.isFocused) {
+                                            menu.focus = CardFocus.PARAMETERS
+                                            previousAction = parameters
+                                        }
+                                    }.testTag("hdrezka-parameters"),
+                                    enabled = canEdit) { showParameters = true }
+                                TitleButton("Ещё", Modifier.focusRequester(more).focusProperties {
+                                    if (hasEpisodes) right = episode
+                                    if (canEdit) left = parameters
+                                    if (canPlay) up = play
+                                }.onFocusChanged {
+                                    if (it.isFocused) {
+                                        menu.focus = CardFocus.MORE
+                                        previousAction = more
+                                    }
+                                }.testTag("title-more")) { showMore = true }
+                            }
                         }
                     }
-                }
-                HdRezkaPlayButton(
-                    canPlay,
-                    Modifier.fillMaxWidth().focusRequester(playFocus).focusProperties {
-                        up = backFocus
-                        right = activeTabFocus
-                    },
-                    label = "▶  Смотреть"
-                ) { play(setup) }
-                if (!setup.loading && !canPlay && setup.notice != null) {
-                    TitleButton("Повторить", Modifier.fillMaxWidth(), onClick = {
-                        if (setup.details.isSeries && setup.episodes.isEmpty()) {
-                            menus.removeAt(menus.lastIndex)
-                            openTitle(title)
-                        } else selectOptions(setup)
-                    })
-                }
-                TitleActions(remember(title) { TitleDetails.from(title.libraryItem()) }) {}
-                val savedPosition = if (canPlay) progress.position(TorrentHistoryStore.itemKey(title.libraryItem(setup.episode))) else 0L
-                if (savedPosition > 0) TrackText("Остановились на ${playbackTime(savedPosition)}", 14,
-                    color = TvScreenColors.secondaryText)
-                else if (!canPlay) TrackText(
-                    when {
-                        setup.loading -> "Загружаем параметры просмотра…"
-                        setup.details.isSeries && setup.episode == null -> "Выберите серию"
-                        else -> setup.notice ?: "Выберите озвучку"
-                    }, 14, color = TvScreenColors.accent, lines = 3
-                )
-            }
-            HdRezkaTrackPicker(
-                setup.availableTranslations, setup.translation.takeIf { it in setup.availableTranslations },
-                setup.qualities, setup.quality,
-                Modifier.weight(.58f).fillMaxHeight(),
-                busy = if (!setup.loading) null else if (setup.details.isSeries && setup.episodes.isEmpty()) {
-                    "Загружаем сезоны и серии…"
-                } else {
-                    "Загружаем параметры просмотра…"
-                },
-                notice = setup.notice,
-                onTranslation = {
-                    if (it != setup.translation || (!setup.loading && setup.quality == null)) {
-                        selectOptions(setup, it)
+                    if (isSeries) {
+                        HdRezkaEpisodes(setup?.episodes.orEmpty(), setup?.season, selected,
+                            Modifier.width(episodesWidth).fillMaxHeight(),
+                            episode, season,
+                            left = when (previousAction) {
+                                play -> if (canPlay) play else more
+                                parameters -> if (canEdit) parameters else more
+                                retry -> if (canRetry) retry else more
+                                else -> previousAction
+                            },
+                            onEpisodeFocused = {
+                                menu.focus = CardFocus.EPISODE
+                                focusedEpisode = it
+                                menu.focusedEpisode = it
+                            },
+                            focusedEpisode = focusedEpisode,
+                            onSeasonFocused = { menu.focus = CardFocus.SEASON },
+                            onSeason = { number ->
+                                if (setup != null && number != setup.season) {
+                                    selectionJob?.cancel()
+                                    focusedEpisode = null
+                                    menu.focusedEpisode = null
+                                    setup.season = number
+                                    setup.episode = null
+                                    setup.quality = null
+                                    setup.qualities = emptyList()
+                                    setup.notice = null
+                                    setup.loading = false
+                                }
+                            },
+                            onEpisode = { selectedEpisode ->
+                                if (setup != null && (selectedEpisode != setup.episode || setup.quality == null && !setup.loading)) {
+                                    setup.episode = selectedEpisode
+                                    selectOptions(setup)
+                                }
+                            },
+                            episodeDetail = { entry ->
+                                val key = TorrentHistoryStore.itemKey(title.libraryItem(entry))
+                                when {
+                                    progress.completed(key) -> "Просмотрено"
+                                    progress.position(key) > 0 -> "Продолжить с ${playbackTime(progress.position(key))}"
+                                    else -> null
+                                }
+                            })
                     }
+                }
+            }
+        }
+        if (showParameters && setup != null) {
+            HdRezkaTrackPicker(setup.availableTranslations, setup.translation, setup.qualities, setup.quality,
+                busy = setup.loading, notice = setup.notice,
+                onTranslation = {
+                    if (it != setup.translation || (!setup.loading && setup.quality == null)) selectOptions(setup, it)
                 },
                 onQuality = { setup.quality = it },
-                series = if (setup.details.isSeries) HdRezkaSeriesPicker(
-                    setup.episodes, setup.season, setup.episode,
-                    onSeason = {
-                        if (it != setup.season) {
-                            selectionJob?.cancel()
-                            setup.season = it
-                            setup.episode = null
-                            setup.quality = null
-                            setup.qualities = emptyList()
-                            setup.notice = null
-                            setup.loading = false
-                        }
-                    },
-                    onEpisode = {
-                        setup.episode = it
-                        selectOptions(setup)
-                    },
-                    episodeDetail = {
-                        val key = TorrentHistoryStore.itemKey(title.libraryItem(it))
-                        when {
-                            progress.completed(key) -> "Просмотрено"
-                            progress.position(key) > 0 -> "Продолжить с ${playbackTime(progress.position(key))}"
-                            else -> null
-                        }
-                    }
-                ) else null,
-                playFocus = playFocus,
-                backFocus = backFocus,
-                activeTabFocus = activeTabFocus
-            )
+                close = { showParameters = false })
+        }
+        if (showMore) {
+            TitleMorePanel({ showMore = false }) { first ->
+                TitleActions(details, first) {}
+                CommentsAction(title, setup?.details?.id)
+            }
         }
     }
 
@@ -616,10 +784,23 @@ internal class HdRezkaActivity : ComponentActivity() {
         searchQuery = searchQuery, genres = genres
     )
 
-    private fun load(title: HdRezkaTitle, fetch: suspend (Menu) -> Unit) {
-        val menu = Menu(title.title, title)
+    @Composable
+    private fun CommentsAction(title: HdRezkaTitle, id: Int? = null) {
+        val settings by hdRezkaContent.collectAsState(sourcePreferences.hdRezkaContentSettings())
+        if (HdRezkaFeature.COMMENTS in settings.enabled) {
+            HdRezkaCommentsAction(title.title) { page -> client.comments(title, id, page) }
+        }
+    }
+
+    private fun load(title: HdRezkaTitle, selection: Bundle?, existing: Menu?, fetch: suspend (Menu) -> Unit) {
+        val menu = existing ?: Menu(title.title, title).also {
+            it.selection = selection
+            it.restoreFocus(selection)
+            menus.add(it)
+        }
+        menu.failed = false
         menu.status = "Загрузка…"
-        menus.add(menu)
+        selectionJob?.cancel()
         selectionJob = lifecycleScope.launch {
             try {
                 fetch(menu)
@@ -627,21 +808,25 @@ internal class HdRezkaActivity : ComponentActivity() {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                menu.failed = true
+                menu.setup?.loading = false
+                menu.setup?.notice = error.message ?: "Не удалось загрузить данные"
                 menu.status = error.message ?: "Не удалось загрузить данные"
             }
         }
     }
 
     @Composable
-    private fun MenuContent(menu: Menu, showPosters: Boolean) {
+    private fun SearchContent(menu: Menu) {
+        val artwork by PosterServices.get(this).settings.collectAsState()
         val back = remember { FocusRequester() }
         val target = remember { FocusRequester() }
-        val hasOptions = showPosters && titles.isNotEmpty()
-        val searching = showPosters && !searchFinished
+        val hasOptions = titles.isNotEmpty()
+        val searching = !searchFinished
         val waitingForResults = searching && !hasOptions
         val status = menu.status
         val windowFocused = LocalWindowInfo.current.isWindowFocused
-        val showRetry = showPosters && retrySearch && !searching
+        val showRetry = retrySearch && !searching
         LaunchedEffect(hasOptions, showRetry, windowFocused) {
             if (!windowFocused) return@LaunchedEffect
             if (hasOptions && posterGridScroll.layoutInfo.visibleItemsInfo.none { it.index == selectedPoster }) {
@@ -680,33 +865,23 @@ internal class HdRezkaActivity : ComponentActivity() {
             } else if (!searching && status != null) {
                 TvScreenLabel(status, 16, TvScreenColors.secondaryText, Modifier.testTag("hdrezka-status"), maxLines = 2)
             }
-            menu.title?.let { record ->
-                Column(Modifier.fillMaxWidth(.42f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TitleActions(remember(record) { TitleDetails.from(record.libraryItem()) }) {}
-                    if (status != "Загрузка…" && status != null) {
-                        TitleButton("Повторить", Modifier.fillMaxWidth()) {
-                            menus.removeAt(menus.lastIndex)
-                            openTitle(record)
-                        }
-                    }
-                }
-            }
             if (showRetry) {
                 TvScreenButton("Повторить поиск", Modifier.focusRequester(target).focusProperties { up = back }) {
                     if (retrySearch && searchFinished) search(menu)
                 }
-            } else if (showPosters && !waitingForResults) {
+            } else if (!waitingForResults) {
                 HdRezkaPosterGrid(
                     titles, posterGridScroll, selectedPoster, target,
                     loadPoster = { posterLoader.load(it, client) },
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     onFocused = { selectedPoster = it },
-                    onFavorite = ::toggleFavorite
-                ) { index, title ->
-                    selectedPoster = index
-                    openTitle(title)
-                }
+                    onFavorite = ::toggleFavorite,
+                    artwork = artwork.isEnabled,
+                    onSelect = { index, title ->
+                        selectedPoster = index
+                        openTitle(title)
+                    }
+                )
             }
         }
     }
@@ -723,6 +898,9 @@ internal class HdRezkaActivity : ComponentActivity() {
         private const val STATE_PLAYER = "player_open"
         private const val STATE_TRANSLATION = "translation_id"
         private const val STATE_QUALITY = "quality_title"
+        private const val STATE_CARD_FOCUS = "card_focus"
+        private const val STATE_FOCUSED_SEASON = "focused_season"
+        private const val STATE_FOCUSED_EPISODE = "focused_episode"
 
         fun libraryIntent(context: Context, item: TorrentItem, continueWatching: Boolean = false): Intent =
             Intent(context, HdRezkaActivity::class.java)

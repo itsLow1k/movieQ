@@ -12,21 +12,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -630,7 +628,7 @@ class HdRezkaPlaybackUiTest {
         }
     }
 
-    @Test fun longTrackListsKeepHorizontalFocusInThePicker() {
+    @Test fun longTrackListsKeepSelectionInsideTheParametersDialog() {
         val translations = List(25) { HdRezkaTranslation(it + 1, "Озвучка ${it + 1}") }
         val qualities = List(25) {
             HdRezkaQuality("Поток ${it + 1}", "https://fixture.example/${it + 1}.m3u8".toHttpUrl())
@@ -639,56 +637,46 @@ class HdRezkaPlaybackUiTest {
         val activity = compose.activity
         compose.runOnUiThread {
             activity.setContent {
-                val play = remember { FocusRequester() }
-                val tab = remember { FocusRequester() }
-                Row(Modifier.fillMaxSize()) {
-                    HdRezkaPlayButton(true,
-                        Modifier.weight(.42f).focusRequester(play).focusProperties { right = tab }
-                    ) { playbackStarted = true }
-                    HdRezkaTrackPicker(
-                        translations, translations.first(), qualities, qualities.first(),
-                        Modifier.weight(.58f).fillMaxHeight(),
-                        onTranslation = {}, onQuality = {}, playFocus = play, activeTabFocus = tab
-                    )
+                var open by remember { mutableStateOf(false) }
+                var quality by remember { mutableStateOf(qualities.first()) }
+                var translation by remember { mutableStateOf(translations.first()) }
+                Row {
+                    HdRezkaPlayButton(true, Modifier) { playbackStarted = true }
+                    ru.movieq.tv.ui.main.TitleButton("Параметры") { open = true }
                 }
+                if (open) HdRezkaTrackPicker(translations, translation, qualities, quality,
+                    busy = false, notice = null, onTranslation = { translation = it },
+                    onQuality = { quality = it }, close = { open = false })
             }
         }
 
-        val play = compose.onNodeWithTag("hdrezka-play")
-        val list = compose.onNodeWithTag("hdrezka-track-list")
-        val choice = hasTestTag("hdrezka-track-choice")
         val remote = InstrumentationRegistry.getInstrumentation()
-        val focusedPlay = hasTestTag("hdrezka-play") and isFocused()
-        compose.waitUntil(5_000) { compose.onAllNodes(focusedPlay).fetchSemanticsNodes().isNotEmpty() }
-        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithTag("hdrezka-tab-quality").assertIsFocused()
-        list.performScrollToIndex(21)
-        val quality22 = compose.onNode(choice and hasText("Поток 22"))
-        quality22.performSemanticsAction(SemanticsActions.RequestFocus)
-        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-        compose.waitUntil(5_000) {
-            compose.onAllNodes(choice and hasText("Озвучка 1") and isFocused()).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.runOnIdle { assertFalse(playbackStarted) }
-
-        list.performScrollToIndex(21)
-        val audio22 = compose.onNode(choice and hasText("Озвучка 22"))
-        audio22.performSemanticsAction(SemanticsActions.RequestFocus)
-        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-        play.assertIsFocused()
-        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithTag("hdrezka-tab-audio").assertIsFocused()
-        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-        val firstQuality = choice and hasText("Поток 1")
-        compose.waitUntil(5_000) { compose.onAllNodes(firstQuality and isFocused()).fetchSemanticsNodes().isNotEmpty() }
-        list.performScrollToIndex(21)
-        quality22.performSemanticsAction(SemanticsActions.RequestFocus)
+        val parameters = compose.onNodeWithText("Параметры")
+        parameters.performSemanticsAction(SemanticsActions.RequestFocus)
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-        play.assertIsFocused()
-        compose.runOnIdle { assertFalse(playbackStarted) }
+        val list = compose.onNodeWithTag("hdrezka-track-list")
+        val audio = compose.onNodeWithTag("hdrezka-tab-audio")
+        val quality = compose.onNodeWithTag("hdrezka-tab-quality")
+        quality.assertIsFocused()
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+        audio.assertIsFocused()
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-        compose.runOnIdle { assertTrue(playbackStarted) }
+        list.performScrollToIndex(21)
+        val voice = compose.onNode(hasTestTag("hdrezka-track-choice") and hasText("Озвучка 22"))
+        voice.performSemanticsAction(SemanticsActions.RequestFocus)
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        voice.assertIsSelected().assertIsFocused()
+        quality.performSemanticsAction(SemanticsActions.RequestFocus)
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        list.performScrollToIndex(21)
+        val stream = compose.onNode(hasTestTag("hdrezka-track-choice") and hasText("Поток 22"))
+        stream.performSemanticsAction(SemanticsActions.RequestFocus)
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        stream.assertIsSelected().assertIsFocused()
+        compose.runOnIdle { assertFalse(playbackStarted) }
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        parameters.assertIsFocused()
+        compose.runOnIdle { assertFalse(playbackStarted) }
     }
 
     @Test fun previousEpisodeFailureDoesNotBlockTheNextEpisode() {

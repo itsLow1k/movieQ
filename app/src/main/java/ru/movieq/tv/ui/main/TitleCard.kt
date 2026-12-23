@@ -34,6 +34,7 @@ import ru.movieq.tv.domain.model.*
 import ru.movieq.tv.domain.poster.PosterSettings
 import ru.movieq.tv.ui.common.TorrentPoster
 import ru.movieq.tv.ui.common.TvButtonSurface
+import ru.movieq.tv.ui.common.TvScreenLabel
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvDialogPanel
 
@@ -54,7 +55,7 @@ internal fun TitleButton(
 }
 
 @Composable
-internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
+internal fun TitleActions(details: TitleDetails, firstAction: Modifier = Modifier, changed: () -> Unit) {
     val item = details.libraryItem()
     val context = LocalContext.current
     val library = remember { AppPreferences(context.applicationContext) }
@@ -74,16 +75,8 @@ internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
             entry = entries.firstOrNull { it.id == key }
         }
     }
-    LaunchedEffect(key, item.genres, item.releaseYear) {
-        if (item.genres.isNotBlank() || item.releaseYear > 0) {
-            val updated = libraryOperation(context, "Не удалось сохранить сведения о видео") {
-                library.rememberLibraryMetadata(item)
-            }
-            if (updated == true) changed()
-        }
-    }
     val watching = entry?.watchStatus == WatchStatus.WATCHING
-    TitleButton("Смотрю", Modifier.fillMaxWidth(), selected = watching, icon = HomeIcon.CHECK.takeIf { watching }) {
+    TitleButton("Смотрю", firstAction.fillMaxWidth(), selected = watching, icon = HomeIcon.CHECK.takeIf { watching }) {
         scope.launch {
             val saved = libraryOperation(context, "Не удалось изменить статус просмотра") {
                 library.toggleWatching(item)
@@ -107,6 +100,21 @@ internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
         selecting = true
     }
     if (selecting) RelatedSourcePicker(item.source, query) { selecting = false }
+}
+
+@Composable
+internal fun RememberTitleMetadata(details: TitleDetails, changed: () -> Unit) {
+    val context = LocalContext.current
+    val library = remember { AppPreferences(context.applicationContext) }
+    val item = details.libraryItem()
+    LaunchedEffect(TorrentHistoryStore.libraryKey(item), item.genres, item.releaseYear) {
+        if (item.genres.isNotBlank() || item.releaseYear > 0) {
+            val updated = libraryOperation(context, "Не удалось сохранить сведения о видео") {
+                library.rememberLibraryMetadata(item)
+            }
+            if (updated == true) changed()
+        }
+    }
 }
 
 private fun TitleDetails.libraryItem() =
@@ -193,26 +201,44 @@ internal fun TorrentCardContent(
     val context = LocalContext.current
     val item = details.item
     val focus = remember { FocusRequester() }
+    var more by rememberSaveable(item.url) { mutableStateOf(false) }
+    val name = details.name.ifBlank { item.title }
+    val metadata = listOfNotNull(item.source.label, details.year?.toString(),
+        item.tracker.takeIf { it.isNotBlank() && it != item.source.label }).joinToString(" · ")
+    val release = listOf(item.size, item.videoFormat, item.voiceOver,
+        item.seeds.takeIf(String::isNotBlank)?.let { "Раздают · $it" }.orEmpty())
+        .filter(String::isNotBlank).joinToString(" · ")
+    val facts = listOf(details.genres, details.rating).filter(String::isNotBlank).joinToString(" · ")
+    RememberTitleMetadata(details, changed)
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Row(Modifier.fillMaxWidth(.88f).padding(vertical = 27.dp).tvDialogPanel()
-            .testTag("title-card").padding(24.dp),
-            horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            if (settings.isEnabled && details.name.isNotBlank()) TorrentPoster(item, services, settings, Modifier.width(112.dp).height(168.dp), detail = true)
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                HomeLabel(listOfNotNull(item.source.label, details.year?.toString(), item.tracker.takeIf { it.isNotBlank() && it != item.source.label })
-                    .joinToString(" · "), 16, TvScreenColors.accent)
-                HomeLabel(details.name.ifBlank { item.title }, 26, TvScreenColors.text, weight = FontWeight.SemiBold, maxLines = 3)
-                if (details.name.isNotBlank() && item.title != details.name)
-                    HomeLabel(item.title, 16, TvScreenColors.secondaryText, maxLines = 5)
-                HomeLabel(listOf(item.size, item.videoFormat, item.voiceOver, item.seeds.takeIf { it.isNotBlank() }
-                    ?.let { "Раздают · $it" }.orEmpty()).filter(String::isNotBlank).joinToString("   "), 15, TvScreenColors.text)
-                if (details.genres.isNotBlank()) HomeLabel(details.genres, 15, TvScreenColors.accent)
-                if (details.rating.isNotBlank()) HomeLabel(details.rating, 16, TvScreenColors.text)
-                if (details.description.isNotBlank()) HomeLabel(details.description, 16, TvScreenColors.secondaryText, maxLines = 7)
+        BoxWithConstraints(Modifier.fillMaxWidth(.90f).widthIn(max = 820.dp).padding(vertical = 24.dp)
+            .tvDialogPanel().testTag("title-card").padding(20.dp)) {
+            val compact = maxHeight < 420.dp
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    if (settings.isEnabled && details.name.isNotBlank()) {
+                        val width = if (compact) 90.dp else 128.dp
+                        TorrentPoster(item, services, settings, Modifier.size(width, width * 1.5f), detail = true)
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TitleCardHeading(name, metadata, details.description, compact, originalName = item.title)
+                        if (name != item.title) TvScreenLabel(item.title, 15, TvScreenColors.secondaryText, maxLines = 2)
+                        if (release.isNotBlank()) TvScreenLabel(release, 16, TvScreenColors.text)
+                        if (facts.isNotBlank()) TvScreenLabel(facts, 15, TvScreenColors.secondaryText, maxLines = 2)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TitleButton("Открыть в TorrServe", Modifier.focusRequester(focus), primary = true, onClick = play)
+                    TitleButton("Ещё", Modifier.testTag("title-more")) { more = true }
+                    TitleButton("Назад", onClick = close)
+                }
             }
-            Column(Modifier.width(242.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TitleButton("Открыть в TorrServe", Modifier.fillMaxWidth().focusRequester(focus), primary = true, onClick = play)
-                TitleActions(details, changed)
+        }
+        LaunchedEffect(item) { focus.requestFocus() }
+        if (more) {
+            TitleMorePanel({ more = false }) { first ->
+                TitleActions(details, first, changed)
                 details.trailer?.let { url ->
                     TitleButton("Трейлер", Modifier.fillMaxWidth()) {
                         if (!openTrailer(url) { context.startActivity(it) }) {
@@ -220,9 +246,7 @@ internal fun TorrentCardContent(
                         }
                     }
                 }
-                TitleButton("Назад", Modifier.fillMaxWidth(), onClick = close)
             }
         }
-        LaunchedEffect(item) { focus.requestFocus() }
     }
 }
