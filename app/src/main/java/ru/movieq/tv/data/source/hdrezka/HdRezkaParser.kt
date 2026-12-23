@@ -1,0 +1,201 @@
+package ru.movieq.tv.data.source.hdrezka
+
+import java.io.IOException
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.ByteString.Companion.decodeBase64
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+
+internal data class HdRezkaTitle(
+    val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrl: HttpUrl? = null
+)
+internal data class HdRezkaTranslation(val id: Int, val title: String, val requiresPremium: Boolean = false)
+internal data class HdRezkaEpisode(val season: Int, val number: Int)
+internal data class HdRezkaSubtitle(val title: String, val url: HttpUrl)
+internal data class HdRezkaQuality(
+    val title: String, val url: HttpUrl, val requiresPremium: Boolean = false,
+    val subtitles: List<HdRezkaSubtitle> = emptyList()
+)
+
+internal fun List<HdRezkaQuality>.preferredQuality(title: String?): HdRezkaQuality =
+    firstOrNull { !it.requiresPremium && it.title == title }
+        ?: firstOrNull { !it.requiresPremium } ?: firstOrNull { it.title == title } ?: first()
+
+internal data class HdRezkaDetails(
+    val title: HdRezkaTitle,
+    val id: Int,
+    val isSeries: Boolean,
+    val translations: List<HdRezkaTranslation>,
+    val description: String = ""
+)
+
+internal object HdRezkaParser {
+    fun renderedAccessProblem(document: Document, passwordVisible: Boolean, catalogueVisible: Boolean): String? =
+        if (passwordVisible && !catalogueVisible) HdRezkaSite.LOGIN_REQUIRED else accessProblem(document)
+
+    fun accessProblem(document: Document): String? {
+        if (document.selectFirst(".b-content__inline_item, .b-post__title, .b-search__live_section li a[href]") != null) return null
+        val password = document.selectFirst("input[type=password]") != null
+        val content = document.clone().apply {
+            select("[hidden], [aria-hidden=true], [role=dialog], .modal, #login-popup, #login_form").remove()
+        }
+        val heading = content.title() + " " + content.select("h1, h2").text()
+        val loginHeading = Regex("вход|авторизаци|sign\\s*in|log\\s*in", RegexOption.IGNORE_CASE).containsMatchIn(heading)
+        val required = Regex(
+            "требуется (?:вход|авторизация)|необходим[ао] (?:войти|авторизация)|авторизуйтесь|войдите в (?:свой )?аккаунт|доступ[^.]{0,80}(?:зарегистрирован|авторизован)|(?:sign|log) in to (?:continue|access)",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(content.body().text())
+        val search = content.selectFirst("#search-link, input[name=q], input[name=story]") != null || isEmptySearch(content)
+        val pagePassword = content.selectFirst("input[type=password]") != null
+        if (required || password && loginHeading || pagePassword && !search) return HdRezkaSite.LOGIN_REQUIRED
+        val challenge = document.selectFirst("#challenge-form, #cf-challenge-running") != null ||
+            document.selectFirst(".g-recaptcha, .h-captcha") != null && !password && !search ||
+            Regex("just a moment|проверка браузера|проверка безопасности", RegexOption.IGNORE_CASE)
+                .containsMatchIn(heading)
+        return HdRezkaSite.BROWSER_REQUIRED.takeIf { challenge }
+    }
+
+    private val playerInit = Regex("""\binitCDN(Series|Movies)Events\(\s*(\d+)\s*,\s*(\d+)""")
+    private val titleId = Regex("""^(\d+)(?:-|\.html$)""")
+    private val noMatches = Regex(
+        """ничего не найдено|не удалось ничего найти|нет результатов|результатов не найдено|поиск не дал результатов|совпадений не найдено""",
+        RegexOption.IGNORE_CASE
+    )
+    private val qualityEntry = Regex("""\[(.*?)\](.*?)(?=,\s*\[|$)""", RegexOption.DOT_MATCHES_ALL)
+    private val pixels = Regex("""\d+(?=p)""", RegexOption.IGNORE_CASE)
+    private val legacyMarkers = Regex("""//_//(?:IyMjI14hISMjIUBA|QEBAQEAhIyMhXl5e|JCQhIUAkJEBeIUAjJCRA|JCQjISFAIyFAIyM=|Xl5eIUAjIyEhIyM=)""")
+
+    fun titles(document: Document, origin: HttpUrl): List<HdRezkaTitle> {
+        val cards = document.select("#dle-content .b-content__inline_item").ifEmpty {
+            document.select(".b-content__inline_item")
+        }
+        val titles = cards.mapNotNull { card ->
+            val label = card.selectFirst(".b-content__inline_item-link")
+            val link = label?.takeIf { it.hasAttr("href") } ?: label?.selectFirst("a[href]")
+            val name = link?.text().orEmpty().ifBlank { label?.ownText().orEmpty() }
+                .ifBlank { card.selectFirst("img[alt]")?.attr("alt").orEmpty() }
+            val address = link?.absUrl("href").orEmpty().ifBlank { card.attr("data-url") }
+            val poster = posterImage(card.selectFirst(".b-content__inline_item-cover img, img[itemprop=image]"), origin)
+            title(origin, address, name, card.selectFirst(".b-content__inline_item-link div")?.text().orEmpty(), poster)
+        }
+        if (cards.isNotEmpty() && titles.isEmpty()) throw IOException("HDRezka вернула карточки в неизвестном формате")
+        return titles.distinctBy { it.url }
+    }
+
+    fun quickTitles(document: Document, origin: HttpUrl): List<HdRezkaTitle> =
+        document.select(".b-search__live_section li a[href]").mapNotNull { link ->
+            val name = link.selectFirst(".enty")?.text().orEmpty().ifBlank { link.ownText() }
+            val description = link.clone().apply { select(".enty, .rating").remove() }.text()
+            val poster = posterImage(link.selectFirst("img"), origin)
+            title(origin, link.absUrl("href"), name, description.takeIf { it != name }.orEmpty(), poster)
+        }.distinctBy { it.url }
+
+    fun isEmptySearch(document: Document): Boolean =
+        noMatches.containsMatchIn((document.getElementById("dle-content") ?: document.body()).text())
+
+    fun detailPoster(document: Document, page: HttpUrl): HttpUrl? =
+        posterImage(document.selectFirst(".b-sidecover img, img[itemprop=image]"), page)
+            ?: posterUrl(document.selectFirst("meta[property=og:image]")?.attr("content").orEmpty(), page)
+
+    private fun posterImage(image: Element?, page: HttpUrl): HttpUrl? {
+        if (image == null) return null
+        return listOf("data-src", "data-original", "src").firstNotNullOfOrNull { name ->
+            posterUrl(image.attr(name), page)
+        }
+    }
+
+    private fun posterUrl(address: String, page: HttpUrl): HttpUrl? {
+        if (address.isBlank()) return null
+        val url = page.resolve(address) ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        val file = url.pathSegments.last().lowercase()
+        if (file.isBlank() || file in setOf("blank.gif", "spacer.gif", "loading.gif", "no-poster.png")) return null
+        return if (url.isHttps) url else url.newBuilder().scheme("https").build()
+    }
+
+    private fun title(
+        origin: HttpUrl, address: String, name: String, description: String, poster: HttpUrl?
+    ): HdRezkaTitle? {
+        if (address.isBlank() || name.isBlank()) return null
+        val url = origin.resolve(address) ?: return null
+        if (!HdRezkaSite.isSameOrigin(origin, url.toString()) || titleId.find(url.pathSegments.last()) == null) return null
+        val type = when (url.pathSegments.first()) {
+            "films" -> "Фильм"
+            "series" -> "Сериал"
+            "cartoons", "animation" -> "Мультфильм"
+            "anime" -> "Аниме"
+            else -> ""
+        }
+        return HdRezkaTitle(url.newBuilder().query(null).fragment(null).build(), name, description, type, poster)
+    }
+
+    fun details(document: Document, title: HdRezkaTitle): HdRezkaDetails {
+        val init = document.select("script").firstNotNullOfOrNull { playerInit.find(it.data()) }
+        val id = init?.groupValues?.get(2)?.toIntOrNull()
+            ?: titleId.find(title.url.pathSegments.last())?.groupValues?.get(1)?.toIntOrNull()
+            ?: throw IOException("Не удалось определить ID карточки HDRezka")
+        val translations = document.select("#translators-list [data-translator_id], .b-translator__item[data-translator_id]")
+            .mapNotNull {
+                val translatorId = it.attr("data-translator_id").toIntOrNull() ?: return@mapNotNull null
+                val name = it.text().ifBlank { it.attr("title").ifBlank { "Озвучка $translatorId" } }
+                val premium = it.attr("data-premium") in setOf("1", "true") ||
+                    it.hasClass("b-translator__item_premium") ||
+                    it.selectFirst("img[src*=prem-icon], img[data-src*=prem-icon]") != null
+                HdRezkaTranslation(translatorId, name, premium)
+            }.distinctBy { it.id }.ifEmpty {
+                val defaultId = init?.groupValues?.get(3)?.toIntOrNull()
+                    ?: throw IOException("Для этого названия HDRezka не показала плеер")
+                listOf(HdRezkaTranslation(defaultId, "Озвучка сайта"))
+            }
+        val series = init?.groupValues?.get(1)?.let { it == "Series" }
+            ?: (title.url.pathSegments.first() == "series" || document.selectFirst(".b-simple_season__item") != null)
+        return HdRezkaDetails(title, id, series, translations,
+            document.selectFirst(".b-post__description_text, [itemprop=description]")?.text().orEmpty().take(1600))
+    }
+
+    fun episodes(html: String): List<HdRezkaEpisode> =
+        Jsoup.parseBodyFragment(html).select(".b-simple_episode__item[data-season_id][data-episode_id]")
+            .mapNotNull {
+                val season = it.attr("data-season_id").toIntOrNull() ?: return@mapNotNull null
+                val episode = it.attr("data-episode_id").toIntOrNull() ?: return@mapNotNull null
+                HdRezkaEpisode(season, episode)
+            }.distinct().sortedWith(compareBy(HdRezkaEpisode::season, HdRezkaEpisode::number))
+
+    fun qualities(payload: String): List<HdRezkaQuality> {
+        val raw = payload.trim()
+        val streams = if (raw.startsWith("#h")) {
+            raw.removePrefix("#h").replace(legacyMarkers, "").decodeBase64()?.utf8().orEmpty()
+        } else raw
+        val entries = qualityEntry.findAll(streams).mapNotNull { match ->
+            val labelHtml = Jsoup.parseBodyFragment(match.groupValues[1])
+            val label = labelHtml.text()
+            if (label.isBlank()) return@mapNotNull null
+            val urls = match.groupValues[2].split(" or ").mapNotNull { streamUrl(it) }
+            val url = urls.firstOrNull { it.encodedPath.endsWith(".m3u8", ignoreCase = true) }
+                ?: urls.firstOrNull() ?: return@mapNotNull null
+            val requiresPremium = labelHtml.selectFirst(
+                ".pjs-prem-quality, .prem-quality, img[src*=prem-icon], img[data-src*=prem-icon]"
+            ) != null
+            HdRezkaQuality(label, url, requiresPremium)
+        }.groupBy { it.title }.values.map { variants ->
+            variants.firstOrNull { !it.requiresPremium } ?: variants.first()
+        }
+        return entries.sortedByDescending { pixels.find(it.title)?.value?.toIntOrNull() ?: 0 }.ifEmpty {
+            streamUrl(streams)?.let { listOf(HdRezkaQuality("Качество источника", it)) }.orEmpty()
+        }
+    }
+
+    fun subtitles(payload: String): List<HdRezkaSubtitle> =
+        qualityEntry.findAll(payload).mapNotNull { match ->
+            val url = streamUrl(match.groupValues[2]) ?: return@mapNotNull null
+            HdRezkaSubtitle(Jsoup.parseBodyFragment(match.groupValues[1]).text().ifBlank { "Субтитры" }, url)
+        }.distinctBy { it.url }.toList()
+
+    private fun streamUrl(value: String): HttpUrl? {
+        val address = value.trim().trimEnd(',')
+        val url = (if (address.startsWith("//")) "https:$address" else address).toHttpUrlOrNull()
+        return url?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+    }
+}

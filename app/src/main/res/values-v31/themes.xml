@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.MovieQ.Starting" parent="Theme.MovieQ">
+        <item name="android:windowSplashScreenBackground">@color/app_bg</item>
+        <!-- The first app frame draws the Q reveal over this matching background. -->
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+    </style>
+</resources>

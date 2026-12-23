@@ -1,0 +1,4 @@
+<resources>
+    <string name="movieq_ring_path" translatable="false">M51,19.5 A31.5,31.5 0,1 1 51,82.5 A31.5,31.5 0,1 1 51,19.5</string>
+    <string name="movieq_tail_path" translatable="false">M60,61 L84,85</string>
+</resources>

@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name" translatable="false">movieQ</string>
+    <string name="toast_press_back_again_to_exit">Нажмите ещё раз Назад для закрытия приложения</string>
+    <string name="toast_torrent_add_already_in_progress">Торрент уже добавляется, подождите…</string>
+    <string name="toast_no_torrent_link">У этого результата нет .torrent-ссылки</string>
+    <string name="toast_torrserver_error">Ошибка TorrServer: %1$s</string>
+    <string name="toast_torrent_add_timeout">Добавление торрента отменено по таймауту. Проверьте TorrServer и сеть.</string>
+    <string name="toast_torrent_add_cancelled">Ожидание добавления отменено</string>
+    <string name="cookie_input_hint" translatable="false">bb_session=…; bb_data=…</string>
+    <string name="torrent_loading_message">%1$s\n%2$s</string>
+    <string name="torrent_loading_stage">Получаю торрент…</string>
+</resources>

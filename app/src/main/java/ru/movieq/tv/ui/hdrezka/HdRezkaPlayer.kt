@@ -1,0 +1,637 @@
+package ru.movieq.tv.ui.hdrezka
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.os.SystemClock
+import android.text.format.DateUtils
+import android.view.KeyEvent
+import android.widget.ProgressBar
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.DefaultTrackNameProvider
+import androidx.media3.ui.PlayerView
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import ru.movieq.tv.data.network.ExternalNetwork
+import ru.movieq.tv.data.settings.PlaybackPreferences
+import ru.movieq.tv.data.source.hdrezka.HdRezkaBrowserSession
+import ru.movieq.tv.data.source.hdrezka.HdRezkaPremiumRequiredException
+import ru.movieq.tv.data.source.hdrezka.HdRezkaProgress
+import ru.movieq.tv.data.source.hdrezka.preferredQuality
+import ru.movieq.tv.data.source.hdrezka.HdRezkaQuality
+import ru.movieq.tv.data.source.hdrezka.HdRezkaSession
+import ru.movieq.tv.data.source.hdrezka.HdRezkaTranslation
+import ru.movieq.tv.ui.common.TvActionButton
+import ru.movieq.tv.ui.main.HomeButton
+import ru.movieq.tv.ui.theme.TvLayout
+import ru.movieq.tv.ui.theme.TvScreenColors
+import ru.movieq.tv.ui.theme.tvPanel
+
+internal data class HdRezkaStream(
+    val translation: HdRezkaTranslation,
+    val qualities: List<HdRezkaQuality>,
+    val quality: HdRezkaQuality
+)
+
+internal data class HdRezkaPlayback(
+    val title: String,
+    val referer: String,
+    val translations: List<HdRezkaTranslation>,
+    val initial: HdRezkaStream,
+    val progressKey: String? = null,
+    val onReady: (HdRezkaStream) -> Unit = {},
+    val loadPrevious: (suspend (HdRezkaStream) -> HdRezkaPlayback)? = null,
+    val loadNext: (suspend (HdRezkaStream) -> HdRezkaPlayback)? = null,
+    val continueWatching: Boolean = false,
+    val loadQualities: suspend (HdRezkaTranslation) -> List<HdRezkaQuality>
+)
+
+private data class PreviousStream(
+    val stream: HdRezkaStream, val position: Long, val playback: HdRezkaPlayback, val resumeAfterError: Boolean? = null
+)
+
+internal fun playbackTime(position: Long): String = DateUtils.formatElapsedTime(position.coerceAtLeast(0) / 1_000)
+
+private val playbackCalls = ExternalNetwork.calls {
+    cookieJar(HdRezkaSession())
+    followSslRedirects(false)
+    addInterceptor { chain ->
+        if (!chain.request().url.isHttps) throw IOException("Требуется HTTPS для видео HDRezka")
+        val request = HdRezkaBrowserSession.userAgent?.let {
+            chain.request().newBuilder().header("User-Agent", it).build()
+        } ?: chain.request()
+        chain.proceed(request)
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+internal fun HdRezkaPlayer(
+    playback: HdRezkaPlayback, lifecycle: Lifecycle, onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val player = remember(playback) {
+        val dataSource = OkHttpDataSource.Factory(playbackCalls)
+            .setDefaultRequestProperties(mapOf("Referer" to playback.referer))
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setSeekBackIncrementMs(HDREZKA_SEEK_STEP)
+            .setSeekForwardIncrementMs(HDREZKA_SEEK_STEP)
+            .build()
+    }
+    HdRezkaPlaybackScreen(playback, player, lifecycle, onClose = onClose)
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+internal fun HdRezkaPlaybackScreen(
+    playback: HdRezkaPlayback, player: Player, lifecycle: Lifecycle,
+    switchTimeoutMs: Long = 20_000L, onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val back = remember { FocusRequester() }
+    // ExoPlayer and the stream lookup deadline use the main looper even when UI frames are paused.
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
+    var currentPlayback by remember(player) { mutableStateOf(playback) }
+    var stream by remember(player) { mutableStateOf(playback.initial) }
+    var previous by remember(player) { mutableStateOf<PreviousStream?>(null) }
+    var loadingTranslation by remember(player) { mutableStateOf<HdRezkaTranslation?>(null) }
+    var loadingEpisode by remember(player) { mutableStateOf<PlaybackCommand?>(null) }
+    var resumeAfterSwitch by remember(player) { mutableStateOf<Boolean?>(null) }
+    var switchDeadline by remember(player) { mutableLongStateOf(0L) }
+    var notice by remember(player) { mutableStateOf<String?>(null) }
+    var failed by remember(player) { mutableStateOf(false) }
+    val playbackPreferences = remember(context) { PlaybackPreferences(context) }
+    val controls = remember(player, playbackPreferences) {
+        HdRezkaRemoteControls(player, playbackPreferences.hdRezkaVolumePercent, playbackPreferences.showHdRezkaVolume) {
+            playbackPreferences.hdRezkaVolumePercent = it
+        }
+    }
+    var zoom by remember(player) { mutableStateOf(false) }
+    var speed by remember(player) { mutableStateOf(player.playbackParameters.speed) }
+    var tracks by remember(player) { mutableStateOf(player.currentTracks) }
+    val progress = remember(context) { HdRezkaProgress(context) }
+    val savedPosition = remember(player) { playback.progressKey?.let(progress::position) ?: 0L }
+    var startAt by remember(player) {
+        mutableStateOf(savedPosition.takeIf { it == 0L || playback.continueWatching })
+    }
+    var pendingRestart by remember(player) { mutableStateOf(false) }
+    var mediaReady by remember(player) { mutableStateOf(false) }
+    fun saveProgress() {
+        val progressKey = currentPlayback.progressKey ?: return
+        if (!mediaReady || startAt == null || failed || previous != null) return
+        when (player.playbackState) {
+            Player.STATE_READY -> progress.save(progressKey, player.currentPosition, player.duration)
+            Player.STATE_ENDED -> progress.save(progressKey, player.duration, player.duration)
+        }
+    }
+
+    LaunchedEffect(player, currentPlayback.progressKey) {
+        if (currentPlayback.progressKey == null) return@LaunchedEffect
+        while (true) {
+            delay(15_000)
+            saveProgress()
+        }
+    }
+    var confirmExit by remember(playbackPreferences) { mutableStateOf(playbackPreferences.confirmExit) }
+    var exitRequestedAt by remember(player) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(exitRequestedAt) {
+        if (exitRequestedAt != null) {
+            delay(2_500)
+            exitRequestedAt = null
+        }
+    }
+    BackHandler {
+        if (controls.visible) {
+            if (controls.volumeEditing || controls.seekTarget != null) controls.back() else controls.dismiss()
+            exitRequestedAt = null
+        } else if (!confirmExit || exitRequestedAt?.let { SystemClock.elapsedRealtime() - it < 2_500 } == true) {
+            saveProgress()
+            onClose()
+        } else {
+            exitRequestedAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    fun startMedia(selected: HdRezkaStream, position: Long, resume: Boolean) {
+        val label = currentPlayback.title + " · " + selected.quality.title
+        val item = MediaItem.Builder().setUri(selected.quality.url.toString())
+            .setSubtitleConfigurations(selected.quality.subtitles.mapIndexed { index, subtitle ->
+                MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(subtitle.url.toString()))
+                    .setLabel(subtitle.title)
+                    .setMimeType(when (subtitle.url.pathSegments.last().substringAfterLast('.').lowercase()) {
+                        "vtt" -> MimeTypes.TEXT_VTT
+                        "ass", "ssa" -> MimeTypes.TEXT_SSA
+                        "ttml", "xml" -> MimeTypes.APPLICATION_TTML
+                        else -> MimeTypes.APPLICATION_SUBRIP
+                    })
+                    .setSelectionFlags(if (index == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                    .build()
+            })
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(label).build()).build()
+        failed = false
+        mediaReady = false
+        player.setMediaItem(item, position)
+        player.playWhenReady = resume
+        player.prepare()
+    }
+
+    fun pauseForSwitch(resume: Boolean = player.playWhenReady) {
+        switchDeadline = SystemClock.elapsedRealtime() + switchTimeoutMs
+        resumeAfterSwitch = resume
+        player.pause()
+    }
+
+    fun finishSwitch() {
+        val resume = resumeAfterSwitch == true
+        tracks = player.currentTracks
+        resumeAfterSwitch = null
+        if (resume && !failed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) player.play()
+    }
+
+    fun report(message: String) {
+        notice = message
+        if (!controls.visible) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+
+    // Resolving a URL and buffering its media share one deadline.
+    fun remainingSwitchTime() = (switchDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+
+    suspend fun <T : Any> resolveStream(failure: String, load: suspend () -> T): T? {
+        try {
+            val result = withTimeoutOrNull(remainingSwitchTime()) { load() }
+            if (result == null) report("Время ожидания потока истекло")
+            return result
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: HdRezkaPremiumRequiredException) {
+            report(error.message.orEmpty())
+        } catch (_: Exception) {
+            report(failure)
+        }
+        return null
+    }
+
+    fun changeStream(next: HdRezkaStream) {
+        if (!failed && next.quality.url == stream.quality.url && next.quality.subtitles == stream.quality.subtitles) {
+            if (next.quality.title != stream.quality.title || next.translation != stream.translation) {
+                report("HDRezka вернула тот же поток. Выберите другой вариант.")
+            }
+            finishSwitch()
+            return
+        }
+        val position = player.currentPosition.coerceAtLeast(0)
+        if (!failed) previous = PreviousStream(stream, position, currentPlayback)
+        stream = next
+        startMedia(next, position, resume = false)
+    }
+
+    fun selectTranslation(translation: HdRezkaTranslation) {
+        if (translation == stream.translation || resumeAfterSwitch != null) return
+        notice = null
+        loadingTranslation = translation
+        pauseForSwitch()
+        scope.launch {
+            val next = resolveStream("Не удалось переключить озвучку") {
+                val qualities = currentPlayback.loadQualities(translation)
+                if (qualities.isEmpty()) throw IOException("Нет доступных качеств")
+                val quality = qualities.preferredQuality(stream.quality.title)
+                HdRezkaStream(translation, qualities, quality)
+            }
+            loadingTranslation = null
+            if (next == null) finishSwitch() else changeStream(next)
+        }
+    }
+
+    fun switchEpisode(direction: PlaybackCommand) {
+        val load = (if (direction == PlaybackCommand.PREVIOUS) currentPlayback.loadPrevious else currentPlayback.loadNext)
+            ?: return
+        if (resumeAfterSwitch != null) return
+        val wasPlaying = player.playWhenReady
+        saveProgress()
+        loadingEpisode = direction
+        pauseForSwitch(resume = true)
+        notice = null
+        scope.launch {
+            val failure = if (direction == PlaybackCommand.PREVIOUS) "Не удалось открыть предыдущую серию"
+                else "Не удалось открыть следующую серию"
+            val next = resolveStream(failure) { load(stream) }
+            loadingEpisode = null
+            if (next == null) {
+                resumeAfterSwitch = resumeAfterSwitch == true && wasPlaying
+                finishSwitch()
+                return@launch
+            }
+            // The outgoing stream may have failed while we were resolving the next episode.
+            if (!failed) previous = PreviousStream(stream, player.currentPosition.coerceAtLeast(0), currentPlayback, wasPlaying)
+            currentPlayback = next
+            stream = next.initial
+            controls.resetTransportSelection()
+            val position = next.progressKey?.let(progress::position) ?: 0L
+            startMedia(stream, position, resume = false)
+        }
+    }
+
+    fun recoverStream() {
+        val old = previous
+        if (old == null) {
+            failed = true
+            if (loadingTranslation == null && loadingEpisode == null) resumeAfterSwitch = null
+            return
+        }
+        previous = null
+        currentPlayback = old.playback
+        stream = old.stream
+        old.resumeAfterError?.let { resumeAfterSwitch = resumeAfterSwitch == true && it }
+        switchDeadline = SystemClock.elapsedRealtime() + switchTimeoutMs
+        startMedia(old.stream, old.position, resume = false)
+        report(if (old.resumeAfterError != null) "Эта серия недоступна. Восстановили прежнюю."
+            else "Выбранный поток недоступен. Восстановили прежний.")
+    }
+
+    // A buffering source may never send READY or an error. Bound both the switch and its rollback.
+    val awaitingMedia = resumeAfterSwitch != null && loadingTranslation == null && loadingEpisode == null
+    LaunchedEffect(player, awaitingMedia, previous, switchDeadline) {
+        if (!awaitingMedia) return@LaunchedEffect
+        delay(remainingSwitchTime())
+        if (resumeAfterSwitch != null && player.playbackState == Player.STATE_BUFFERING) {
+            player.stop()
+            recoverStream()
+        }
+    }
+
+    DisposableEffect(player, lifecycle) {
+        if (controls.canChangeVolume) player.volume = controls.volumePercent / 100f
+        val listener = object : Player.Listener {
+            override fun onTracksChanged(updated: Tracks) {
+                if (resumeAfterSwitch == null) tracks = updated
+            }
+
+            override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { speed = parameters.speed }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if ((playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) &&
+                    loadingTranslation == null && loadingEpisode == null
+                ) {
+                    previous = null
+                    if (resumeAfterSwitch != null) finishSwitch()
+                }
+                if (playbackState == Player.STATE_READY) {
+                    mediaReady = true
+                    if (pendingRestart) {
+                        if (currentPlayback.progressKey == playback.progressKey) {
+                            currentPlayback.progressKey?.let { progress.save(it, 0, player.duration) }
+                        }
+                        pendingRestart = false
+                    }
+                    currentPlayback.onReady(stream)
+                }
+                if (playbackState == Player.STATE_ENDED) saveProgress()
+            }
+
+            override fun onPlayerError(error: PlaybackException) = recoverStream()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                saveProgress()
+                controls.dismiss()
+                if (resumeAfterSwitch != null) resumeAfterSwitch = false
+                player.pause()
+            }
+        }
+        player.addListener(listener)
+        lifecycle.addObserver(observer)
+        onDispose {
+            saveProgress()
+            lifecycle.removeObserver(observer)
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(player, startAt) {
+        startAt?.let { startMedia(stream, it, lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    }
+    LaunchedEffect(failed) {
+        if (failed) {
+            withFrameNanos { }
+            back.requestFocus()
+        }
+    }
+    val trackNames = remember(context) { DefaultTrackNameProvider(context.resources) }
+    val changingStream = resumeAfterSwitch != null
+    val selectedTranslation = loadingTranslation ?: stream.translation
+    val episodeActions: Map<PlaybackCommand, () -> Unit> = buildMap {
+        if (currentPlayback.loadPrevious != null) put(PlaybackCommand.PREVIOUS) { switchEpisode(PlaybackCommand.PREVIOUS) }
+        if (currentPlayback.loadNext != null) put(PlaybackCommand.NEXT) { switchEpisode(PlaybackCommand.NEXT) }
+    }
+    val adjustments = if (controls.settingsOpen) {
+        listOf(
+            PlaybackAdjustment("Масштаб", listOf("Вписать", "Заполнить"), if (zoom) 1 else 0) { zoom = it == 1 },
+            PlaybackAdjustment("Подтверждать выход из плеера", listOf("Выкл.", "Вкл."), if (confirmExit) 1 else 0) {
+                confirmExit = it == 1
+                playbackPreferences.confirmExit = confirmExit
+            },
+            PlaybackAdjustment("Показывать громкость", listOf("Выкл.", "Вкл."), if (controls.showVolume) 1 else 0, toggle = true) {
+                controls.updateVolumeVisibility(it == 1)
+                playbackPreferences.showHdRezkaVolume = it == 1
+            }
+        )
+    } else buildList {
+        val translations = currentPlayback.translations
+        val qualities = stream.qualities
+        add(PlaybackAdjustment("Озвучка", translations.map { if (it.requiresPremium) "${it.title} · Премиум" else it.title },
+            translations.indexOf(selectedTranslation).coerceAtLeast(0)
+        ) { selectTranslation(translations[it]) })
+        add(PlaybackAdjustment("Качество", qualities.map {
+            if (it.requiresPremium) "${it.title} · Премиум" else it.title
+        }, qualities.indexOf(stream.quality).coerceAtLeast(0)) {
+            if (resumeAfterSwitch == null) {
+                notice = null
+                pauseForSwitch()
+                changeStream(stream.copy(quality = qualities[it]))
+            }
+        })
+        add(trackAdjustment(player, tracks, C.TRACK_TYPE_AUDIO, "Звуковая дорожка", trackNames::getTrackName))
+        add(trackAdjustment(player, tracks, C.TRACK_TYPE_TEXT, "Субтитры", trackNames::getTrackName))
+        val speeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
+        add(PlaybackAdjustment("Скорость", speeds.map { "$it×" }, speeds.indexOf(speed).takeIf { it >= 0 } ?: 2) {
+            player.setPlaybackSpeed(speeds[it])
+        })
+    }
+    LaunchedEffect(controls.pending, changingStream) {
+        if (controls.pending != null && !changingStream) {
+            delay(450)
+            controls.applyPending(adjustments)
+        }
+    }
+    val seekFeedback = controls.quickSeekFeedback
+    LaunchedEffect(seekFeedback) {
+        if (seekFeedback != null) {
+            delay(1_200)
+            controls.clearQuickSeekFeedback()
+        }
+    }
+    val quickSeekFeedback = seekFeedback.takeUnless { failed || changingStream }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            factory = {
+                HdRezkaVideoView(it).apply {
+                    this.player = player
+                    setOnClickListener { if (controls.visible) controls.back() else controls.open() }
+                    requestFocus()
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            update = { view ->
+                if (!failed && startAt != null && !view.hasFocus()) view.requestFocus()
+                view.onKey = { event ->
+                    controls.handle(event, adjustments, resumeAfterSwitch != null, episodeActions)
+                }
+                view.setShowBuffering(
+                    if (changingStream || quickSeekFeedback != null) PlayerView.SHOW_BUFFERING_NEVER
+                    else PlayerView.SHOW_BUFFERING_ALWAYS
+                )
+                view.resizeMode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            },
+            onRelease = { it.player = null }
+        )
+        if (quickSeekFeedback != null) {
+            val forward = quickSeekFeedback.forward
+            val sign = if (forward) "+" else "−"
+            TrackText("$sign${HDREZKA_SEEK_STEP / 1_000} с  ·  ${playbackTime(quickSeekFeedback.position)}", 15,
+                Modifier.align(if (forward) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 32.dp)
+                    .background(TvScreenColors.videoPanel, RoundedCornerShape(TvLayout.controlRadius.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                    .testTag("hdrezka-quick-seek"),
+                color = Color.White.copy(alpha = .9f))
+        }
+        if (controls.visible && !failed) {
+            HdRezkaPlaybackOverlay(
+                currentPlayback.title, selectedTranslation.title + " · " + stream.quality.title,
+                controls, player, adjustments,
+                changingStream = changingStream,
+                episodeActions = episodeActions,
+                status = when {
+                    loadingTranslation != null -> "Загружаем озвучку «${selectedTranslation.title}»…"
+                    loadingEpisode == PlaybackCommand.PREVIOUS -> "Загружаем предыдущую серию…"
+                    loadingEpisode == PlaybackCommand.NEXT -> "Загружаем следующую серию…"
+                    previous?.resumeAfterError != null -> "Открываем серию…"
+                    else -> previous?.let { old ->
+                        if (old.stream.translation != stream.translation) {
+                            "Переключаем озвучку на «${stream.translation.title}»…"
+                        } else "Переключаем на ${stream.quality.title}…"
+                    } ?: notice
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (changingStream && !failed) {
+            AndroidView(
+                factory = { viewContext ->
+                    ProgressBar(viewContext).apply {
+                        isIndeterminate = true
+                        indeterminateTintList = ColorStateList.valueOf(TvScreenColors.accent.toArgb())
+                        contentDescription = "Загрузка видео"
+                    }
+                },
+                modifier = Modifier.align(Alignment.Center).size(48.dp).testTag("hdrezka-playback-loading")
+            )
+        }
+        if (exitRequestedAt != null) {
+            TrackText("Нажмите «Назад» ещё раз, чтобы выйти", 17,
+                Modifier.align(Alignment.BottomCenter).padding(28.dp)
+                    .tvPanel(TvScreenColors.videoPanel).padding(16.dp))
+        }
+        if (failed) {
+            Column(
+                Modifier.align(Alignment.Center).tvPanel(TvScreenColors.videoPanel).padding(TvLayout.panelPadding),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                TrackText("Не удалось воспроизвести это качество", 19, color = TvScreenColors.error)
+                TvActionButton("К выбору качества", Modifier.focusRequester(back), onClick = onClose)
+            }
+        }
+        if (startAt == null) {
+            val continueFocus = remember { FocusRequester() }
+            Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                val windowFocused = LocalWindowInfo.current.isWindowFocused
+                val inputMode = LocalInputModeManager.current
+                Column(
+                    Modifier.widthIn(max = 440.dp).fillMaxWidth(.8f)
+                        .tvPanel(TvScreenColors.videoPanel).padding(TvLayout.panelPadding)
+                        .testTag("hdrezka-resume-dialog"),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TrackText("Продолжить просмотр", 24, weight = FontWeight.SemiBold)
+                        TrackText(playback.title, 16, color = TvScreenColors.secondaryText, lines = 2)
+                    }
+                    HomeButton("▶  Продолжить с ${playbackTime(savedPosition)}",
+                        Modifier.fillMaxWidth().height(52.dp).focusRequester(continueFocus)
+                            .testTag("hdrezka-resume-continue"),
+                        primary = true
+                    ) { startAt = savedPosition }
+                    HomeButton("С начала", Modifier.fillMaxWidth().height(48.dp)
+                        .testTag("hdrezka-resume-restart"), outlined = true) {
+                        pendingRestart = true
+                        startAt = 0L
+                    }
+                    TrackText("Назад — к выбору видео", 13, color = TvScreenColors.secondaryText)
+                }
+                LaunchedEffect(windowFocused) {
+                    if (windowFocused) {
+                        inputMode.requestInputMode(InputMode.Keyboard)
+                        withFrameNanos { }
+                        continueFocus.requestFocus()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun trackAdjustment(
+    player: Player, tracks: Tracks, type: Int, label: String, name: (Format) -> String
+): PlaybackAdjustment {
+    val choices = tracks.groups.filter { it.type == type }.flatMap { group ->
+        (0 until group.length).filter(group::isTrackSupported).map { group to it }
+    }
+    val subtitles = type == C.TRACK_TYPE_TEXT
+    val off = "Выкл"
+    if (choices.isEmpty()) return PlaybackAdjustment(label, listOf(if (subtitles) off else "Недоступно"), 0) {}
+    val names = choices.mapIndexed { ordinal, (group, index) ->
+        val format = group.getTrackFormat(index)
+        if (subtitles) format.label?.takeIf { it.isNotBlank() }
+            ?: format.language?.takeIf { it != "und" && it.isNotBlank() }
+            ?: if (choices.size == 1) "Язык не указан" else "Язык не указан · дорожка ${ordinal + 1}"
+        else name(format)
+    }
+    if (!subtitles && choices.size == 1) return PlaybackAdjustment(label, names, 0) {}
+    val selected = choices.indexOfFirst { (group, index) -> group.isTrackSelected(index) }
+    val values = if (subtitles) listOf(off) + names else names
+    return PlaybackAdjustment(label, values, if (subtitles) selected + 1 else selected.coerceAtLeast(0)) { value ->
+        val track = choices.getOrNull(if (subtitles) value - 1 else value)
+        val parameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
+            .setTrackTypeDisabled(type, track == null)
+        track?.let { (group, index) ->
+            parameters.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+        }
+        player.trackSelectionParameters = parameters.build()
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class HdRezkaVideoView(context: Context) : PlayerView(context) {
+    var onKey: (KeyEvent) -> Boolean = { false }
+
+    init {
+        useController = false
+        setKeepContentOnPlayerReset(true)
+        keepScreenOn = true
+        isFocusableInTouchMode = true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = onKey(event) || super.dispatchKeyEvent(event)
+}

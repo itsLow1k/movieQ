@@ -1,0 +1,4 @@
+# Optional key bundled into your APK. This file must contain no real key in Git.
+# Environment alternative: RUTORRENT_KINOPOISK_KEY.
+# Bundled keys are extractable from the APK and share their quota across installations.
+kinopoiskApiKey=

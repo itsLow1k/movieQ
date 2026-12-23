@@ -1,0 +1,28 @@
+# Gradle and Android build output
+.gradle/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+/app/release/
+*.apk
+*.aab
+
+# Local IDE and tooling state
+.idea/
+*.iml
+.DS_Store
+/.local/
+__pycache__/
+
+# Local SDK, signing and API credentials
+local.properties
+/keystore.properties
+/poster-defaults.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*

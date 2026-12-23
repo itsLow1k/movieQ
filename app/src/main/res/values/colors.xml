@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="app_bg">#0B0D10</color>
+    <color name="app_primary_focus">#8DEEF5</color>
+    <color name="black">#FF000000</color>
+    <color name="movieq_icon_background">#0B1120</color>
+    <color name="movieq_mark">#8DEEF5</color>
+    <color name="movieq_mark_tail">#9FAFFF</color>
+</resources>

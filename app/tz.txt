@@ -1,0 +1,649 @@
+## Цель рефакторинга
+
+Разложить проект по зонам ответственности и привести архитектуру ближе к типичным практикам Android/Kotlin-разработки, сохранив текущую функциональность.
+
+Основная идея: `MainActivity` должна стать тонким экраном/контейнером, а бизнес-логика, сетевые операции, парсинг, настройки и UI-компоненты должны быть вынесены в отдельные классы и пакеты.
+
+---
+
+## Рекомендуемая целевая структура пакетов
+
+```text
+ru.torrent.tv/
+  app/
+    RuTorrentTvApplication.kt/java              # если понадобится Application-level инициализация
+
+  config/
+    AppConfig.java                              # константы приложения
+
+  data/
+    AppPreferences.java                         # SharedPreferences
+    SessionRepository.java                      # работа с cookies/userAgent
+    SearchHistoryRepository.java                # история поиска
+    TorrServerSettingsRepository.java           # настройки TorrServer
+
+  domain/
+    model/
+      TorrentItem.java                          # можно перенести из model
+      TorrServerVideoFile.java
+      TorrentPayload.java
+    rutracker/
+      RuTrackerSearchService.java               # сценарий поиска
+      RuTrackerAuthService.java                 # авторизация/session helpers
+      RuTrackerTorrentService.java              # download torrent/magnet/prepare payload
+    torrserver/
+      TorrServerRepository.java                 # сценарии добавления/получения файлов/открытия
+    search/
+      TorrentSorter.java
+      TorrentSortMode.java
+      TorrentRelevanceCalculator.java
+
+  network/
+    HttpClient.java                             # общий HttpURLConnection wrapper
+    HttpResponse.java
+    NetworkUtils.java
+
+  rutracker/
+    RuTrackerParser.java
+    RuTrackerSessionManager.java
+    BencodeInfoParser.java
+    RuTrackerUrlBuilder.java
+
+  torrserver/
+    TorrServerClient.java                       # низкоуровневый клиент API TorrServer
+    TorrServerApiModels.java / отдельные модели
+
+  ui/
+    main/
+      MainActivity.java                         # тонкий coordinator
+      MainScreenView.java                       # программная сборка главного экрана
+      MainScreenCallbacks.java                  # события UI
+      MainUiState.java                          # состояние экрана
+    auth/
+      AuthWebViewController.java                # WebView входа RuTracker
+      CookieSettingsDialogController.java       # экран/диалог cookies
+    search/
+      SearchController.java                     # orchestration поиска
+      SearchResultsView.java                    # отображение результатов
+      SearchChallengeWebViewController.java     # Cloudflare/login challenge
+      SearchHistoryView.java                    # chips истории
+    torrserver/
+      TorrServerSettingsDialogController.java
+      TorrServerWindowController.java
+      TorrServerFileChooserView.java
+      TorrentLoadingOverlayView.java
+    tv/
+      TvButtonStyler.java                       # стили кнопок/focus effects
+      TvFocusNavigator.java                     # DPAD-фокус
+      WebCursorController.java                  # текущий ui/WebCursorController доработать и использовать
+    common/
+      ViewUtils.java                            # dp, roundedDrawable и т.п.
+      ToastNotifier.java / UiNotifier.java      # опционально
+```
+
+---
+
+# Поэтапный план процессов
+
+## Этап 1. Инвентаризация и безопасная подготовка
+
+__Цель:__ зафиксировать текущее поведение и подготовить проект к маленьким безопасным изменениям.
+
+__Что сделать:__
+
+1. Запустить сборку текущего проекта:
+
+```cmd
+gradlew.bat assembleDebug
+```
+
+2. Проверить, какие классы уже вынесены:
+
+   - `config/AppConfig.java`
+   - `data/AppPreferences.java`
+   - `rutracker/RuTrackerParser.java`
+   - `rutracker/RuTrackerSessionManager.java`
+   - `rutracker/BencodeInfoParser.java`
+   - `search/TorrentSorter.java`
+   - `search/TorrentSortMode.java`
+   - `torrserver/TorrServerClient.java`
+   - `ui/WebCursorController.java`
+
+3. Создать список внутренних моделей, которые сейчас спрятаны внутри `MainActivity`, например:
+
+   - `TorrServerVideoFile`
+   - `TorrentPayload`
+   - возможно вспомогательные result/status-классы.
+
+__Результат этапа:__ проект собирается до рефакторинга, есть понятная карта того, что выносить первым.
+
+__Отдельная задача для запуска:__
+
+> Проведи этап 1: собери проект, найди внутренние классы/модели в MainActivity и составь карту выноса без изменения логики.
+
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## Этап 2. Вынос моделей из `MainActivity`
+
+__Цель:__ убрать из Activity простые data-классы и DTO.
+
+__Что вынести:__
+
+Из `MainActivity` в отдельные файлы:
+
+```text
+domain/model/TorrServerVideoFile.java
+domain/model/TorrentPayload.java
+```
+
+Либо, если пока не хотим вводить `domain`, можно проще:
+
+```text
+model/TorrServerVideoFile.java
+model/TorrentPayload.java
+```
+
+__Почему это первый реальный этап:__
+
+- минимальный риск;
+- почти не меняет поведение;
+- уменьшает размер `MainActivity`;
+- открывает путь к выносу TorrServer/RuTracker logic.
+
+__Критерий готовности:__
+
+- `MainActivity` больше не содержит внутренних классов моделей;
+- проект собирается.
+
+__Отдельная задача:__
+
+> Проведи этап 2: вынеси внутренние модели из MainActivity в отдельные классы, поправь импорты, проверь сборку.
+
+---
+
+
+
+
+
+
+
+
+
+
+
+
+
+## Этап 3. Вынос общих UI-утилит и стилей Android TV
+
+__Цель:__ убрать из `MainActivity` код вроде `dp`, `roundedDrawable`, стили кнопок и EditText.
+
+__Что создать:__
+
+```text
+ui/common/ViewUtils.java
+ui/tv/TvButtonStyler.java
+ui/tv/TvEditTextStyler.java
+```
+
+Или компактнее на первом шаге:
+
+```text
+ui/common/UiUtils.java
+ui/tv/TvStyleHelper.java
+```
+
+__Что перенести из `MainActivity`:__
+
+- `dp(int value)`
+- `roundedDrawable(...)`
+- `appBackgroundDrawable()`
+- `styleFocusableButton(...)`
+- `stylePrimaryButton(...)`
+- `styleSecondaryButton(...)`
+- `styleTvButton(...)`
+- `styleTvEditText(...)`
+- `label(...)` — возможно в builder конкретного экрана, не в общий util.
+
+__Особенность:__ цвета сейчас захардкожены в `MainActivity`. Их лучше вынести либо в:
+
+```text
+ui/theme/AppColors.java
+```
+
+либо постепенно перевести в `res/values/colors.xml`.
+
+Для минимального риска сначала можно создать `AppColors.java` с теми же ARGB-константами.
+
+__Критерий готовности:__
+
+- визуально экран не меняется;
+- стили вызываются из helper-классов;
+- `MainActivity` теряет блок констант цветов и методов styling.
+
+__Отдельная задача:__
+
+> Проведи этап 3: вынеси цвета, dp/roundedDrawable и стили TV-кнопок/EditText из MainActivity в отдельные UI helper-классы без изменения внешнего вида.
+
+---
+
+
+
+
+
+
+
+
+## Этап 4. Довести и подключить `WebCursorController`
+
+Сейчас уже есть `app/src/main/java/ru/torrent/tv/ui/WebCursorController.java`, но в `MainActivity` всё ещё продублирована расширенная логика web-курсора:
+
+- `attachWebCursor`
+- `buildWebCursorView`
+- `handleWebCursorKey`
+- `handleWebPanelModeKey`
+- `enterWebPanelMode`
+- `exitWebPanelMode`
+- `focusSiblingPanelButton`
+- `moveWebCursor`
+- `clickWebCursor`
+- `findClickableViewAt`
+- `detachWebCursor`
+
+__Цель:__ сделать `WebCursorController` единственным владельцем логики курсора.
+
+__Что важно:__ текущий `WebCursorController` проще, чем код в `MainActivity`. Его нужно не просто подключить, а расширить:
+
+- поддержка overlay clickable views;
+- поддержка panel mode;
+- callbacks для фокуса на нижнюю панель;
+- управление видимостью курсора;
+- сохранение текущего поведения DPAD/OK/long OK.
+
+__Возможная структура:__
+
+```java
+public class WebCursorController {
+    public interface PanelFocusProvider {
+        boolean focusControlPanel();
+        boolean focusWebContent();
+        void focusSiblingPanelButton(boolean forward);
+    }
+}
+```
+
+__Критерий готовности:__
+
+- `MainActivity.dispatchKeyEvent()` делегирует web-key события контроллеру;
+- из `MainActivity` удалён блок web cursor методов;
+- авторизация и challenge WebView по-прежнему управляются пультом.
+
+__Отдельная задача:__
+
+> Проведи этап 4: перенеси расширенную логику web-курсора из MainActivity в WebCursorController, сохрани поведение DPAD/OK/long OK и проверь сборку.
+
+---
+
+
+
+
+
+
+
+
+
+
+
+## Этап 5. Вынос авторизации RuTracker
+
+__Цель:__ убрать из `MainActivity` всё, что связано с cookies/session/auth WebView.
+
+__Классы:__
+
+```text
+ui/auth/AuthWebViewController.java
+ui/auth/CookieSettingsDialogController.java
+data/SessionRepository.java
+```
+
+__Что перенести:__
+
+- `openLoginWebView()`
+- `buildTvControlPanel()` — возможно частично в auth controller или общий panel builder
+- `checkLoginState()`
+- `finishAuthManually()`
+- `getRuTrackerCookies()`
+- `restoreExistingSession()` — частично останется в Activity как вызов repository/controller
+- `loadSavedCookies()`
+- `loadSavedUserAgent()`
+- `saveAuthSettings()`
+- `clearAuthSettings()`
+- `applyCookiesToCookieManager()`
+- `isRuTrackerUrl()`
+- `hasAuthorizedSession()`
+- `showAuthData()` — UI часть может остаться callback-ом
+- `updateAuthStatusText()`
+- `showCookieSettingsDialog()`
+- `buildCookieFieldRow()`
+- `closeCookieSettings()`
+- `getClipboardText()` — лучше в util/service.
+
+__Рекомендуемый подход:__
+
+Не переносить всё сразу. Делить этап 5 на два подэтапа:
+
+### 5.1 SessionRepository
+
+Работа с cookies/userAgent через `AppPreferences` и `RuTrackerSessionManager`.
+
+### 5.2 Auth UI Controller
+
+WebView авторизации + cookie settings overlay/dialog.
+
+__Критерий готовности:__
+
+- `MainActivity` не знает деталей CookieManager, кроме callback-ов;
+
+- Activity получает события:
+
+  - `onAuthCompleted(cookies, userAgent)`
+  - `onAuthCancelled()`
+  - `onAuthCleared()`
+
+__Отдельная задача:__
+
+> Проведи этап 5.1: создай SessionRepository для cookies/userAgent и переведи MainActivity на него без изменения UI.
+
+Потом:
+
+> Проведи этап 5.2: вынеси Auth WebView и Cookie Settings из MainActivity в ui/auth controllers через callback-интерфейсы.
+
+---
+
+
+
+
+
+
+## Этап 6. Вынос поиска RuTracker
+
+__Цель:__ отделить сценарий поиска от отображения результатов.
+
+Сейчас `MainActivity` содержит и UI, и network, и WebView fallback/challenge, и парсинг.
+
+__Что уже есть:__
+
+- `RuTrackerParser.java` — хороший кандидат оставить как parser.
+- `TorrentSorter.java`, `TorrentSortMode.java` — уже вынесены.
+
+__Что создать:__
+
+```text
+rutracker/RuTrackerUrlBuilder.java
+rutracker/RuTrackerSearchClient.java
+rutracker/RuTrackerSearchService.java
+ui/search/SearchController.java
+ui/search/SearchResultsView.java
+ui/search/SearchChallengeWebViewController.java
+ui/search/SearchHistoryView.java
+```
+
+__Что перенести из `MainActivity`:__
+
+- `startTorrentSearch()`
+- `setSearchInProgress()` — UI часть оставить во View/Activity
+- `startWebViewTorrentSearch()`
+- `handleSearchHtml()`
+- `extractSearchResultsFromWebView()`
+- `parseVisibleSearchWebView()`
+- `showSearchChallengeWebView()`
+- `configureSearchWebViewForChallenge()`
+- `buildSearchChallengePanel()`
+- `closeSearchChallengeWebView()`
+- `destroySearchWebView()`
+- `buildTrackerSearchUrl()`
+- `searchTorrentHtml()`
+- `searchTorrents()`
+- `readStream()` — в network util
+- `showSearchLoading()`
+- `showSearchResults()`
+- `buildResultText()`
+- `addSortButton()`
+- `buildTorrentRow()`
+- `closeSearchResults()`
+- history methods можно вынести отдельно.
+
+__Важно:__ методы парсинга, которые дублируют `RuTrackerParser`, надо удалить из `MainActivity` и использовать `ruTrackerParser` напрямую.
+
+__Критерий готовности:__
+
+- `MainActivity` вызывает `searchController.search(query)`;
+- результат приходит через callbacks;
+- UI результатов строится отдельным классом;
+- сортировка остаётся в `TorrentSorter`.
+
+__Отдельные задачи:__
+
+> Проведи этап 6.1: вынеси URL/network часть поиска RuTracker в RuTrackerSearchClient/Service, оставив UI в MainActivity.
+
+> Проведи этап 6.2: вынеси SearchResultsView и SearchHistoryView из MainActivity.
+
+> Проведи этап 6.3: вынеси SearchChallengeWebViewController и подключи к WebCursorController.
+
+---
+
+
+
+
+
+
+
+## Этап 7. Вынос TorrServer-сценариев
+
+__Цель:__ убрать из `MainActivity` добавление торрента, загрузку `.torrent`, magnet fallback, работу с TorrServer API, окно TorrServer и выбор видеофайла.
+
+Сейчас есть `TorrServerClient.java`, но он покрывает только часть логики. В `MainActivity` всё ещё много TorrServer-кода:
+
+- `sendTorrentToTorrServer()`
+- `scheduleTorrentAddTimeout()`
+- `cancelTorrentAddByUser()`
+- `showTorrentLoadingOverlay()`
+- `hideTorrentLoadingOverlay()`
+- `addTorrentToTorrServer()`
+- `addTorrentAndGetVideoFiles()`
+- `prepareRuTrackerTorrent()`
+- `downloadRuTrackerBytes()`
+- `getRuTrackerMagnet()`
+- `normalizeMagnet()`
+- `addMagnetToTorrServer()`
+- `uploadTorrentToTorrServer()`
+- `postTorrentBytesAsData/Link/DataUri`
+- `postTorrentLink()`
+- `getTorrServerVideoFiles()`
+- `parseTorrServerVideoFiles()`
+- `showTorrServerFileChooser()`
+- `playTorrServerVideo()`
+- `openTorrServerTorrent()`
+- `openTorrServerWindow()`
+- `buildTorrServerPanel()`
+- `reloadTorrServerWindow()`
+- `closeTorrServerWindow()`
+- settings методы.
+
+__Что создать:__
+
+```text
+torrserver/TorrServerClient.java               # низкоуровневый API
+rutracker/RuTrackerTorrentClient.java          # скачать torrent/magnet с RuTracker
+domain/torrserver/TorrServerUseCase.java       # add torrent -> get files/open
+ui/torrserver/TorrentLoadingOverlayView.java
+ui/torrserver/TorrServerFileChooserView.java
+ui/torrserver/TorrServerWindowController.java
+ui/torrserver/TorrServerSettingsController.java
+```
+
+__Критерий готовности:__
+
+- `MainActivity` на клик по торренту вызывает один метод use-case/controller;
+- TorrServer HTTP полностью вне Activity;
+- UI окна TorrServer отдельно;
+- настройки TorrServer отдельно.
+
+__Отдельные задачи:__
+
+> Проведи этап 7.1: вынеси RuTrackerTorrentClient для скачивания torrent/magnet и подготовки TorrentPayload.
+
+> Проведи этап 7.2: расширь TorrServerClient, перенеси туда API-запросы TorrServer и парсинг файлов.
+
+> Проведи этап 7.3: вынеси TorrServer UI: loading overlay, file chooser, internal WebView window, settings dialog.
+
+---
+
+
+
+
+
+
+## Этап 8. Упрощение `MainActivity` до coordinator
+
+__Цель:__ финально превратить `MainActivity` в точку композиции.
+
+Идеальный размер после всех этапов: примерно 200–500 строк, а не 3420.
+
+`MainActivity` должна отвечать за:
+
+- lifecycle;
+- создание зависимостей;
+- связывание экранов/controllers;
+- обработку глобального `dispatchKeyEvent`;
+- back navigation;
+- показ главного экрана.
+
+Примерно так:
+
+```java
+public class MainActivity extends Activity implements
+        MainScreenCallbacks,
+        AuthCallbacks,
+        SearchCallbacks,
+        TorrServerCallbacks {
+
+    private MainScreenView mainScreenView;
+    private AuthWebViewController authController;
+    private SearchController searchController;
+    private TorrServerController torrServerController;
+    private WebCursorController webCursorController;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setupWindow();
+        createDependencies();
+        showMainScreen();
+        restoreSession();
+    }
+}
+```
+
+__Критерий готовности:__
+
+- в `MainActivity` нет HTTP, JSON, Base64, Regex, multipart upload, ручного парсинга HTML;
+- нет больших методов построения сложных overlay;
+- все зоны ответственности разнесены.
+
+__Отдельная задача:__
+
+> Проведи этап 8: после предыдущих выносов зачисти MainActivity, оставь только lifecycle/coordinator/navigation, удали мёртвый код и проверь сборку.
+
+---
+
+
+
+
+## Этап 9. Переход Java → Kotlin, если нужен именно Kotlin-style
+
+Сейчас проект фактически Java, несмотря на наличие `androidx.core.ktx` в зависимостях. В `build.gradle.kts` подключён только Android Application plugin, Kotlin Android plugin не подключён.
+
+Я бы не начинал с миграции на Kotlin. Сначала лучше разрезать монолит на Java-классы, потому что это безопаснее.
+
+После стабилизации можно отдельным процессом:
+
+1. Добавить Kotlin Android plugin в `libs.versions.toml` и `app/build.gradle.kts`.
+
+2. Переводить классы по одному:
+
+   - модели;
+   - repositories;
+   - parsers/services;
+   - UI controllers;
+   - последней — `MainActivity`.
+
+3. При желании перейти к:
+
+   - `ViewModel`;
+   - `StateFlow`/`LiveData`;
+   - coroutines вместо `new Thread(...)`;
+   - sealed result classes.
+
+__Отдельная задача:__
+
+> Подготовь проект к Kotlin: добавь Kotlin Android plugin и переведи модели/repository-классы на Kotlin без изменения поведения.
+
+---
+
+
+
+## Этап 10. Архитектурное улучшение после механического выноса
+
+После того как код разложен, можно улучшать архитектуру:
+
+- заменить ручные `Thread`/`Handler` на `ExecutorService` или Kotlin Coroutines;
+
+- добавить `Result`-обёртки вместо исключений до UI;
+
+- перевести hardcoded strings в `strings.xml`;
+
+- перевести цвета в `colors.xml`/theme;
+
+- убрать дублирование между `MainActivity` и уже существующими классами.
+
+__Отдельная задача:__
+
+> Проведи этап 10: Улучшаем архитектуру.
+
+---
+
+# Рекомендуемый порядок запуска задач
+
+Я бы запускал так:
+
+1. __Этап 1__ — аудит + сборка baseline.
+2. __Этап 2__ — модели.
+3. __Этап 3__ — UI helpers/colors/styles.
+4. __Этап 4__ — WebCursorController.
+5. __Этап 5.1__ — SessionRepository.
+6. __Этап 5.2__ — Auth UI/Cookie settings.
+7. __Этап 6.1__ — RuTracker search network/service.
+8. __Этап 6.2__ — Search results/history UI.
+9. __Этап 6.3__ — Search challenge WebView.
+10. __Этап 7.1__ — RuTracker torrent download/magnet service.
+11. __Этап 7.2__ — TorrServerClient/use-case.
+12. __Этап 7.3__ — TorrServer UI.
+13. __Этап 8__ — финальная зачистка MainActivity.
+14. __Этап 9__ — Kotlin migration, если подтверждаешь.
+15. __Этап 10__ — тесты/resources/coroutines.

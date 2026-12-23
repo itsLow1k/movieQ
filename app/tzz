@@ -1,0 +1,134 @@
+### Этап 1. Базовая подготовка и правила миграции
+
+__Что делаем:__
+
+- Проверяем текущую Kotlin-конфигурацию в `app/build.gradle.kts` и `gradle/libs.versions.toml`.
+- Фиксируем правило: после каждого мини-блока миграции запускаем сборку.
+- Ничего архитектурно не переписываем на этом этапе — только готовим безопасную почву.
+
+__Критерий завершения:__
+
+- Проект собирается.
+- Kotlin уже подключён корректно.
+- Есть понимание, какие Java-файлы мигрируются в каком порядке.
+
+---
+
+
+
+
+### Этап 2. Простые независимые классы
+
+Мигрировать сначала небольшие классы без сложных Android lifecycle-связей.
+
+__Файлы-кандидаты:__
+
+- `config/AppConfig.java`
+- `domain/AppResult.java`
+- `search/TorrentSortMode.java`
+- `search/TorrentSorter.java`
+- `util/ClipboardTextProvider.java`
+- `util/NetworkUtils.java`
+- `ui/theme/AppColors.java`
+- `ui/common/UiUtils.java`
+- `ui/tv/TvStyleHelper.java`
+
+__Почему сначала они:__
+
+- Низкий риск.
+- Мало зависимостей.
+- Хорошо выявляют проблемы Java/Kotlin interop.
+
+__Критерий завершения:__
+
+- Все простые utility/domain/config классы переведены в `.kt`.
+- Java-код, который пока остался, нормально использует эти Kotlin-классы.
+- Сборка проходит.
+
+---
+
+### Этап 3. Data/domain/network слой без UI
+
+После простых классов переводим бизнес-логику и сетевую работу.
+
+__Файлы-кандидаты:__
+
+- `domain/torrserver/TorrServerUseCase.java`
+- `torrserver/TorrServerClient.java`
+- `rutracker/RuTrackerUrlBuilder.java`
+- `rutracker/RuTrackerSessionManager.java`
+- `rutracker/RuTrackerSearchClient.java`
+- `rutracker/RuTrackerSearchService.java`
+- `rutracker/RuTrackerTorrentClient.java`
+- `rutracker/RuTrackerParser.java`
+- `rutracker/BencodeInfoParser.java`
+
+__Рекомендация по размеру контекста:__
+
+- Делить этот этап на 2–3 подзадачи:
+
+  1. `RuTrackerUrlBuilder` + parser-классы.
+  2. session/search-клиенты.
+  3. `TorrServerClient` + `TorrServerUseCase`.
+
+__Критерий завершения:__
+
+- Слой загрузки/парсинга/работы с TorrServer полностью на Kotlin.
+- Существующий UI продолжает работать без переписывания.
+- Сборка проходит после каждой подзадачи.
+
+---
+
+### Этап 4. UI-компоненты без главного Activity
+
+Дальше переводим View/Controller-классы, но пока не трогаем `MainActivity`.
+
+__Файлы-кандидаты:__
+
+- `ui/WebCursorController.java`
+- `ui/auth/AuthWebViewController.java`
+- `ui/auth/CookieSettingsDialogController.java`
+- `ui/search/SearchChallengeWebViewController.java`
+- `ui/search/SearchHistoryView.java`
+- `ui/search/SearchResultsView.java`
+- `ui/search/SearchController.java`
+- `ui/main/MainScreenView.java`
+- `ui/torrserver/TorrentLoadingOverlayView.java`
+- `ui/torrserver/TorrServerFileChooserView.java`
+- `ui/torrserver/TorrServerSettingsController.java`
+- `ui/torrserver/TorrServerController.java`
+- `ui/torrserver/TorrServerWindowController.java`
+
+__Рекомендация по размеру контекста:__
+
+- Делить строго по экранам:
+
+  1. auth/webview.
+  2. search.
+  3. torrserver.
+  4. main screen.
+
+__Критерий завершения:__
+
+- Все UI-контроллеры и custom views переведены на Kotlin.
+- Не изменено поведение навигации и обработки событий.
+- Сборка проходит после каждого экрана.
+
+---
+
+### Этап 5. Финальная миграция `MainActivity` и зачистка Java
+
+`MainActivity.java` оставить последним, потому что он связывает все части приложения.
+
+__Что делаем:__
+
+- Переводим `MainActivity.java` в `MainActivity.kt`.
+- Проверяем импорты, callbacks, lifecycle, ссылки на контроллеры.
+- Удаляем оставшиеся `.java`, если они больше не нужны.
+- Проверяем, что в `app/src/main/java/ru/torrent/tv` больше нет Java-файлов.
+
+__Критерий завершения:__
+
+- В проекте не осталось `.java` исходников приложения.
+- Приложение собирается.
+- Основные сценарии работают: авторизация, поиск, история, открытие torrent, TorrServer-экран.

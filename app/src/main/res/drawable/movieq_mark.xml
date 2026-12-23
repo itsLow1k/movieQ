@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="@string/movieq_ring_path"
+        android:strokeColor="@color/movieq_mark"
+        android:strokeWidth="9.5"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="@string/movieq_tail_path"
+        android:strokeColor="@color/movieq_mark_tail"
+        android:strokeWidth="9.5"
+        android:strokeLineCap="round" />
+</vector>

@@ -1,0 +1,32 @@
+[
+  {
+    "fixture": "harry-potter-results",
+    "count": 30,
+    "medianMicroseconds": 4855.985,
+    "sha256": "422924774c8a1769e397118e2b1fa6b2465f5e495847c8be22eac34bd4f80e70"
+  },
+  {
+    "fixture": "anime",
+    "count": 24,
+    "medianMicroseconds": 4048.435,
+    "sha256": "9ebee9a66fcff346651a5b54e993d873ed9835130681999007222f02b479d938"
+  },
+  {
+    "fixture": "series-one",
+    "count": 34,
+    "medianMicroseconds": 7257.94,
+    "sha256": "8b409656e7bb5231a709da1e348cc0d55d5334db7d738d7147506525e890f7a0"
+  },
+  {
+    "fixture": "series-two",
+    "count": 33,
+    "medianMicroseconds": 7364.335,
+    "sha256": "26eb69c13d425ebd84e697bed56d09fb83a9faa3e1d0dfa4e8cbbea1bb9558cf"
+  },
+  {
+    "fixture": "tutorials",
+    "count": 50,
+    "medianMicroseconds": 9879.235,
+    "sha256": "55ff6f43da429c4a3df6710fdd5f7395086ff7dc67a066370308bd35db0e3602"
+  }
+]

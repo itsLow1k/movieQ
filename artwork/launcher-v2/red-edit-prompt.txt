@@ -1,0 +1,11 @@
+Built-in image_gen, color-only edit applied separately to icon-master.png,
+banner-master.png and foreground-master.png.
+
+Precise color-only edit. Replace ONLY the orange diagonal leg of the R with a restrained deep crimson red #C93646 (not neon red, not orange-red), so it feels balanced with the blue instead of attracting all attention. Preserve the existing blue R, opaque white play triangle, exact geometry, position, scale, padding, typography if present, background and canvas aspect ratio. No new elements, no redesign, no gradients or effects. 
+
+Icon and banner: preserve opaque navy background. Banner: preserve the exact
+RuTorrentTv2 and RuTracker • видео typography and 16:9 layout.
+Foreground: preserve true alpha transparency and opaque white play triangle.
+
+Final banner prompt (supersedes the original banner text):
+undefined

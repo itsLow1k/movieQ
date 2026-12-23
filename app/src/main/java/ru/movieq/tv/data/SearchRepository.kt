@@ -1,0 +1,57 @@
+package ru.movieq.tv.data
+
+import ru.movieq.tv.data.settings.SearchSettings
+import ru.movieq.tv.data.settings.SourceSearchMode
+import ru.movieq.tv.data.source.jacred.JacRedClient
+import ru.movieq.tv.data.source.rutor.RutorClient
+import ru.movieq.tv.domain.model.TorrentItem
+
+internal data class ApiSearchResult(val items: List<TorrentItem>, val warning: String? = null)
+
+class SearchRepository(private val preferences: AppPreferences) {
+    val selectedSource: SourceSearchMode get() = preferences.selectedSource
+    fun selectSource(source: SourceSearchMode) = preferences.saveSelectedSource(source)
+
+    internal suspend fun searchApi(source: SourceSearchMode, query: String, origin: String, maxPages: Int): ApiSearchResult =
+        when (source) {
+            SourceSearchMode.JACRED -> preferences.ruTrackerInteraction.let {
+                val result = JacRedClient(it.jacRedUrl, it.jacRedApiKey).searchWithDiagnostics(query)
+                ApiSearchResult(result.items, result.skippedMagnets.takeIf { count -> count > 0 }?.let { count ->
+                    "Пропущено раздач без поддерживаемой magnet-ссылки — $count"
+                })
+            }
+            SourceSearchMode.RUTOR -> RutorClient(origin).search(query, maxPages).let {
+                ApiSearchResult(it.items, "Неполная выдача: не удалось загрузить следующую страницу".takeIf { _ -> it.partial })
+            }
+            SourceSearchMode.HTML -> error("HTML search requires a WebView")
+            SourceSearchMode.HD_REZKA -> error("HDRezka opens its own search page")
+        }
+
+    suspend fun getSettingsAsync(): SearchSettings = preferences.getSearchSettingsAsync()
+
+    suspend fun saveSettingsAsync(settings: SearchSettings) {
+        preferences.saveSearchSettingsAsync(settings)
+    }
+
+    suspend fun getHistoryAsync(): List<String> = preferences.getSearchHistoryAsync()
+
+    suspend fun getLaunchedTorrentsAsync(): List<TorrentItem> = preferences.getLaunchedTorrentsAsync()
+    suspend fun getTorrentLibraryAsync() = preferences.getTorrentLibraryAsync()
+    internal suspend fun toggleTorrentFavoriteAsync(item: TorrentItem) = preferences.toggleTorrentFavoriteAsync(item)
+    suspend fun removeTorrentAsync(item: TorrentItem) = preferences.removeTorrentAsync(item)
+
+    suspend fun getSavedTorrentAsync(item: TorrentItem): SavedTorrent? = preferences.getSavedTorrentAsync(item)
+    suspend fun getSavedTorrentFileAsync(item: TorrentItem) = preferences.getSavedTorrentFileAsync(item)
+
+    suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent) =
+        preferences.savePreparedTorrentAsync(item, content)
+
+    suspend fun saveQueryAsync(query: String?) {
+        preferences.saveSearchQueryAsync(query)
+    }
+
+    suspend fun clearHistoryAsync() {
+        preferences.clearSearchHistoryAsync()
+    }
+
+}

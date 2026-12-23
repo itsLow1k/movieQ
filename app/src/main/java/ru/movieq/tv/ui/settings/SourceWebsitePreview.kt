@@ -1,0 +1,311 @@
+package ru.movieq.tv.ui.settings
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.os.Build
+import android.view.KeyEvent
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONTokener
+import ru.movieq.tv.data.network.ExternalNetwork
+import ru.movieq.tv.data.source.hdrezka.HdRezkaBrowserSession
+import ru.movieq.tv.data.source.hdrezka.HdRezkaCredentials
+import ru.movieq.tv.data.source.hdrezka.HdRezkaCredentialsStore
+import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
+import ru.movieq.tv.data.source.hdrezka.hdRezkaLoginPrefillScript
+import ru.movieq.tv.ui.common.SourceConnectionSpinner
+import ru.movieq.tv.ui.common.TvActionButton
+import ru.movieq.tv.ui.common.TvScreenLabel
+import ru.movieq.tv.ui.theme.AppColors
+import ru.movieq.tv.ui.theme.TvScreenColors
+import ru.movieq.tv.ui.theme.tvDialogPanel
+import ru.movieq.tv.ui.web.WebCursorController
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDismiss: (HttpUrl?) -> Unit) {
+    val context = LocalContext.current
+    val credentialsStore = remember(context) { HdRezkaCredentialsStore(context) }
+    val cursor = remember(context) { WebCursorController(context) }
+    var credentials by remember { mutableStateOf(HdRezkaCredentials()) }
+    var browser by remember { mutableStateOf<WebView?>(null) }
+    var currentUrl by remember { mutableStateOf(address) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val startOrigin = remember(address) { HdRezkaSite.origin(address) }
+    var redirectedOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
+    var approvedOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
+    val pageOrigin = HdRezkaSite.pageOrigin(currentUrl)
+    val knownOrigin = pageOrigin != null && (pageOrigin == startOrigin || pageOrigin.toString() in addresses)
+    val mirror = pageOrigin?.takeIf { it != startOrigin && (knownOrigin || it == redirectedOrigin) }
+    val needsApproval = mirror != null && !knownOrigin && mirror != approvedOrigin
+    val close = remember { FocusRequester() }
+    var panelVisible by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        HdRezkaBrowserSession.beginVisibleBrowser()
+        onDispose { HdRezkaBrowserSession.endVisibleBrowser() }
+    }
+    LaunchedEffect(credentialsStore) {
+        try {
+            credentials = withContext(Dispatchers.IO) { credentialsStore.load() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Не удалось прочитать сохранённые данные входа."
+        }
+    }
+    val finish: (HttpUrl?) -> Unit = { landingPage ->
+        HdRezkaBrowserSession.flush()
+        onDismiss(landingPage)
+    }
+    Dialog(onDismissRequest = {
+        if (!panelVisible) panelVisible = true
+        else browser?.let { if (it.canGoBack()) it.goBack() else finish(null) } ?: finish(null)
+    }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        val inputMode = LocalInputModeManager.current
+        Box(Modifier.fillMaxSize().background(TvScreenColors.background).testTag("source-website-preview")) {
+            AndroidView(
+                factory = { context ->
+                    object : WebView(context) {
+                        private var pendingConfirm: KeyEvent? = null
+
+                        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                            if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+                                if (event.action == KeyEvent.ACTION_UP) panelVisible = true
+                                return true
+                            }
+                            val handled = cursor.handleKey(event)
+                            if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
+                                // WebView can activate the focused element on key down.
+                                // Wait for release so a mode switch never activates the page.
+                                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                                    pendingConfirm = if (handled) null else KeyEvent(event)
+                                    return true
+                                }
+                                if (event.action == KeyEvent.ACTION_UP) {
+                                    val down = pendingConfirm
+                                    pendingConfirm = null
+                                    if (!handled && down?.downTime == event.downTime && down.keyCode == event.keyCode) {
+                                        super.dispatchKeyEvent(down)
+                                    }
+                                }
+                            }
+                            return handled || super.dispatchKeyEvent(event)
+                        }
+                    }.apply {
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        settings.setSupportMultipleWindows(false)
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                if (request.url.scheme !in listOf("https", "http")) return true
+                                if (request.isForMainFrame) {
+                                    val from = HdRezkaSite.pageOrigin(currentUrl)
+                                    val to = HdRezkaSite.pageOrigin(request.url.toString())
+                                    if (from != to) {
+                                        val redirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect
+                                        redirectedOrigin = to.takeIf {
+                                            (redirect || !request.hasGesture()) &&
+                                                from != null && (from == startOrigin || from == redirectedOrigin)
+                                        }
+                                        approvedOrigin = null
+                                    }
+                                }
+                                return false
+                            }
+
+                            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                currentUrl = url
+                                loading = true
+                                error = null
+                            }
+
+                            override fun onPageFinished(view: WebView, url: String) {
+                                if (view.url != url) return
+                                currentUrl = url
+                                loading = false
+                            }
+
+                            override fun onPageCommitVisible(view: WebView, url: String) {
+                                if (view.url != url) return
+                                currentUrl = url
+                                loading = false
+                            }
+
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, failure: WebResourceError) {
+                                if (request.isForMainFrame) {
+                                    loading = false
+                                    error = "Не удалось открыть сайт (${failure.errorCode}): ${failure.description}"
+                                }
+                            }
+                        }
+                    }.let { view ->
+                        FrameLayout(context).apply {
+                            isFocusable = false
+                            addView(view, FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+                            ))
+                            cursor.setPanelFocusProvider(object : WebCursorController.PanelFocusProvider {
+                                override fun focusControlPanel(): Boolean {
+                                    panelVisible = true
+                                    return true
+                                }
+
+                                override fun focusWebContent(): Boolean = view.requestFocus()
+
+                                override fun focusSiblingPanelButton(forward: Boolean) = Unit
+                            })
+                            cursor.useNativeNavigationByDefault()
+                            cursor.attach(this, view, requestFocus = false)
+                        }.also { browser = view }
+                    }
+                },
+                modifier = Modifier.fillMaxSize().testTag("source-website-webview"),
+                onRelease = { host ->
+                    val view = host.getChildAt(0) as WebView
+                    cursor.detach(view)
+                    cursor.setPanelFocusProvider(null)
+                    browser = null
+                    view.stopLoading()
+                    host.removeView(view)
+                    view.destroy()
+                }
+            )
+            if (panelVisible) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp)
+                        .tvDialogPanel()
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .testTag("source-website-controls")
+                        .onPreviewKeyEvent {
+                            if (it.key == Key.DirectionUp || it.key == Key.DirectionDown) {
+                                if (it.type == KeyEventType.KeyDown) {
+                                    browser?.requestFocus()
+                                    panelVisible = false
+                                }
+                                true
+                            } else false
+                        },
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        TvActionButton("Готово — проверить вход", Modifier.weight(1f).height(52.dp)
+                            .focusRequester(close).testTag("source-website-close")) {
+                            val page = browser?.url?.toHttpUrlOrNull()
+                            val target = page?.let { HdRezkaSite.pageOrigin(it.toString()) }
+                            when {
+                                loading -> error = "Дождитесь загрузки страницы после входа."
+                                target == null || target != pageOrigin || (!knownOrigin && target != mirror) -> finish(null)
+                                else -> finish(page)
+                            }
+                        }
+                        TvActionButton("Заполнить и войти", Modifier.weight(1f).height(52.dp).testTag("hdrezka-website-prefill")) {
+                            val view = browser
+                            val origin = pageOrigin?.takeIf { knownOrigin || it == mirror }
+                            when {
+                                credentials.login.isBlank() || credentials.password.isEmpty() ->
+                                    error = "Сначала сохраните логин и пароль в настройках авторизации HDRezka."
+                                view == null || loading ->
+                                    error = "Дождитесь загрузки страницы входа HDRezka."
+                                origin == null || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty()) ->
+                                    error = "Откройте страницу входа HDRezka для заполнения."
+                                needsApproval -> {
+                                    approvedOrigin = origin
+                                    error = "Проверьте адрес ${origin.toString().removeSuffix("/")}. Нажмите «Заполнить и войти» ещё раз, чтобы отправить сохранённые данные на этот домен."
+                                }
+                                else -> {
+                                    view.evaluateJavascript(hdRezkaLoginPrefillScript(origin.toString(), credentials)) { encoded ->
+                                        if (!HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@evaluateJavascript
+                                        val result = runCatching { JSONTokener(encoded).nextValue() as? String }.getOrNull()
+                                        error = when (result) {
+                                            "submitted" -> null
+                                            "filled" -> "Данные заполнены. Нажмите кнопку входа на сайте."
+                                            "wrong-origin" -> "Форма отправляет данные на другой домен. Заполнение отменено."
+                                            else -> "Откройте форму входа на сайте и повторите заполнение."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TvActionButton("Обновить", Modifier.weight(1f).height(52.dp)) {
+                            error = null
+                            browser?.reload()
+                        }
+                        TvActionButton("Назад", Modifier.weight(1f).height(52.dp).testTag("source-website-back")) {
+                            browser?.let { if (it.canGoBack()) it.goBack() else finish(null) }
+                        }
+                    }
+                    TvScreenLabel(currentUrl, 14, Color(AppColors.TEXT_SECONDARY), maxLines = 1, align = TextAlign.Center)
+                    TvScreenLabel(error ?: if (loading) "Загружаем сайт…" else "Войдите на сайте. Если появится капча — сначала пройдите её.",
+                        14, Color(AppColors.TEXT_SECONDARY), maxLines = 2, align = TextAlign.Center)
+                    TvScreenLabel("↑ / ↓ — перейти к сайту · Удерживайте OK на сайте, чтобы переключить курсор", 15,
+                        Color(AppColors.TEXT_SECONDARY), align = TextAlign.Center)
+                }
+            } else {
+                TvScreenLabel("Удержание OK — переключить курсор · Назад или MENU — вернуть панель", 14, Color(AppColors.TEXT_SECONDARY),
+                    Modifier.align(Alignment.BottomCenter).padding(12.dp)
+                        .tvDialogPanel()
+                        .padding(horizontal = 12.dp, vertical = 6.dp))
+            }
+            if (loading) Box(Modifier.align(Alignment.TopCenter).padding(top = 24.dp)) { SourceConnectionSpinner() }
+        }
+
+        LaunchedEffect(browser) {
+            val view = browser ?: return@LaunchedEffect
+            try {
+                ExternalNetwork.awaitWebViewProxy()
+                view.loadUrl(address)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                loading = false
+                error = "Не удалось подключиться. Проверьте настройки сети."
+            }
+        }
+        LaunchedEffect(windowFocused, panelVisible) {
+            if (windowFocused && panelVisible) {
+                inputMode.requestInputMode(InputMode.Keyboard)
+                withFrameNanos { }
+                close.requestFocus()
+            }
+        }
+    }
+}

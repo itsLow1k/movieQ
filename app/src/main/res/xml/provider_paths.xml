@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="torrent_history" path="torrent-history/" />
+    <cache-path
+        name="torrent_cache"
+        path="torrents/" />
+    <cache-path name="torrserve_install" path="torrserve-install/" />
+</paths>
