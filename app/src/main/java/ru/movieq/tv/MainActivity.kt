@@ -329,8 +329,8 @@ open class MainActivity : ComponentActivity(),
                     ru.movieq.tv.ui.main.TorrentCard(item, viewModel::refreshOpenedItems, close = {
                         viewModel.cardItem = null
                         requireRoot().post { restoreBrowseFocus() }
-                    }) { torrent, status ->
-                        torrServerController.openTorrent(torrent, status)
+                    }) { torrent ->
+                        torrServerController.openTorrent(torrent)
                         preparingCard = torrServerController.isAddInProgress()
                     }
                 }

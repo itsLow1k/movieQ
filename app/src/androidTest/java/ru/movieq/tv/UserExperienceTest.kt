@@ -6,6 +6,8 @@ import android.view.KeyEvent
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -27,6 +29,7 @@ import ru.movieq.tv.domain.model.LibraryEpisode
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
 import ru.movieq.tv.domain.search.TorrentSorter
+import ru.movieq.tv.ui.main.AtvHelpDialog
 import ru.movieq.tv.ui.main.MainScreenView
 import ru.movieq.tv.ui.search.SearchResultsView
 import ru.movieq.tv.ui.state.*
@@ -39,6 +42,41 @@ class UserExperienceTest {
     private lateinit var results: SearchResultsView
     private val selected = mutableListOf<TorrentItem>()
     private val favorites = mutableListOf<TorrentItem>()
+
+    @Test fun helpTopicsAreReachableAndReadableWithTheRemote() {
+        val selectedTopic = mutableIntStateOf(0)
+        val visible = mutableStateOf(true)
+        compose.runOnUiThread {
+            compose.activity.setContentView(androidx.compose.ui.platform.ComposeView(compose.activity).apply {
+                setContent {
+                    if (visible.value) {
+                        AtvHelpDialog(selectedTopic.intValue, { selectedTopic.intValue = it }) {
+                            visible.value = false
+                        }
+                    }
+                }
+            })
+        }
+        fun press(key: Int) {
+            instrumentation.sendKeyDownUpSync(key)
+            compose.waitForIdle()
+        }
+        fun topic(title: String) = compose.onNode(hasText(title) and hasClickAction())
+        topic("Как начать").assertIsFocused()
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        topic("Rutor").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithText("Выберите Rutor над строкой поиска. Поиск работает без аккаунта.").assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        topic("Rutor").assertIsFocused()
+        repeat(7) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        topic("Обновления movieQ").assertIsFocused().assertIsDisplayed()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("movieQ проверяет новые выпуски на GitHub при запуске.", substring = true)
+            .assertIsDisplayed()
+        press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Справка").assertDoesNotExist()
+    }
 
     @Test fun trailerSendsOnlyTheValidatedVideoAddress() {
         val link = "https://youtu.be/abcd1234XYZ"
@@ -53,12 +91,10 @@ class UserExperienceTest {
 
     @Test fun cardRequiresExplicitPlayAndOffersOtherSources() {
         val item = TorrentItem(title = "Дюна / Dune (2021) WEB-DL 1080p DUB")
-        val statuses = mutableListOf<WatchStatus?>()
         compose.runOnUiThread {
             compose.activity.setContentView(androidx.compose.ui.platform.ComposeView(compose.activity).apply {
-                setContent { ru.movieq.tv.ui.main.TorrentCard(item, {}, {}) { _, status ->
+                setContent { ru.movieq.tv.ui.main.TorrentCard(item, {}, {}) {
                     selected.add(item)
-                    statuses.add(status)
                 } }
             })
         }
@@ -79,9 +115,6 @@ class UserExperienceTest {
         compose.runOnIdle { assertTrue(selected.isEmpty()) }
         compose.onNodeWithText("Открыть в TorrServe").performClick()
         compose.runOnIdle { assertEquals(listOf(item), selected) }
-        compose.onNodeWithText("Открыть с отметкой").performClick()
-        compose.onNodeWithText("Просмотрено").performClick()
-        compose.runOnIdle { assertEquals(listOf(null, WatchStatus.WATCHED), statuses) }
     }
 
     private fun show(items: List<TorrentItem>, limit: Int = 3) {

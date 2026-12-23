@@ -30,8 +30,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -56,7 +61,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
     val context = LocalContext.current
     val credentialsStore = remember(context) { HdRezkaCredentialsStore(context) }
     val cursor = remember(context) { WebCursorController(context) }
-    var credentials by remember { mutableStateOf(HdRezkaCredentials()) }
+    var credentials by remember { mutableStateOf<HdRezkaCredentials?>(null) }
     var browser by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(address) }
     var loading by remember { mutableStateOf(true) }
@@ -64,6 +69,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
     val startOrigin = remember(address) { HdRezkaSite.origin(address) }
     var redirectedOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
     var approvedOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
+    var prefillOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
     val pageOrigin = HdRezkaSite.pageOrigin(currentUrl)
     val knownOrigin = pageOrigin != null && (pageOrigin == startOrigin || pageOrigin.toString() in addresses)
     val mirror = pageOrigin?.takeIf { it != startOrigin && (knownOrigin || it == redirectedOrigin) }
@@ -80,6 +86,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            credentials = HdRezkaCredentials()
             error = "Не удалось прочитать сохранённые данные входа."
         }
     }
@@ -152,6 +159,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                prefillOrigin = null
                                 currentUrl = url
                                 loading = true
                                 error = null
@@ -241,27 +249,16 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                             val view = browser
                             val origin = pageOrigin?.takeIf { knownOrigin || it == mirror }
                             when {
-                                credentials.login.isBlank() || credentials.password.isEmpty() ->
-                                    error = "Сначала сохраните логин и пароль в настройках авторизации HDRezka."
-                                view == null || loading ->
-                                    error = "Дождитесь загрузки страницы входа HDRezka."
-                                origin == null || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty()) ->
+                                prefillOrigin != null -> Unit
+                                origin == null || view == null || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty()) ->
                                     error = "Откройте страницу входа HDRezka для заполнения."
                                 needsApproval -> {
                                     approvedOrigin = origin
                                     error = "Проверьте адрес ${origin.toString().removeSuffix("/")}. Нажмите «Заполнить и войти» ещё раз, чтобы отправить сохранённые данные на этот домен."
                                 }
                                 else -> {
-                                    view.evaluateJavascript(hdRezkaLoginPrefillScript(origin.toString(), credentials)) { encoded ->
-                                        if (!HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@evaluateJavascript
-                                        val result = runCatching { JSONTokener(encoded).nextValue() as? String }.getOrNull()
-                                        error = when (result) {
-                                            "submitted" -> null
-                                            "filled" -> "Данные заполнены. Нажмите кнопку входа на сайте."
-                                            "wrong-origin" -> "Форма отправляет данные на другой домен. Заполнение отменено."
-                                            else -> "Откройте форму входа на сайте и повторите заполнение."
-                                        }
-                                    }
+                                    error = "Ожидаем форму входа HDRezka…"
+                                    prefillOrigin = origin
                                 }
                             }
                         }
@@ -288,6 +285,45 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
             if (loading) Box(Modifier.align(Alignment.TopCenter).padding(top = 24.dp)) { SourceConnectionSpinner() }
         }
 
+        LaunchedEffect(prefillOrigin, browser) {
+            val origin = prefillOrigin ?: return@LaunchedEffect
+            val view = browser ?: return@LaunchedEffect
+            val saved = snapshotFlow { credentials }.filterNotNull().first()
+            if (saved.login.isBlank() || saved.password.isEmpty()) {
+                error = "Сначала сохраните логин и пароль в настройках авторизации HDRezka."
+                prefillOrigin = null
+                return@LaunchedEffect
+            }
+            var popupOpened = false
+            repeat(20) {
+                if (prefillOrigin != origin || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@LaunchedEffect
+                val script = hdRezkaLoginPrefillScript(origin.toString(), saved, openLoginPopup = !popupOpened)
+                val result = suspendCancellableCoroutine { continuation ->
+                    view.evaluateJavascript(script) { encoded ->
+                        if (continuation.isActive) {
+                            continuation.resume(runCatching { JSONTokener(encoded).nextValue() as? String }.getOrNull())
+                        }
+                    }
+                }
+                if (prefillOrigin != origin || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@LaunchedEffect
+                when (result) {
+                    "opening" -> popupOpened = true
+                    "waiting", "missing-form", null -> Unit
+                    else -> {
+                        error = when (result) {
+                            "submitted" -> null
+                            "filled" -> "Данные заполнены. Нажмите кнопку входа на сайте."
+                            else -> "Форма отправляет данные на другой домен. Заполнение отменено."
+                        }
+                        prefillOrigin = null
+                        return@LaunchedEffect
+                    }
+                }
+                delay(150)
+            }
+            error = "Откройте форму входа на сайте. Если появилась капча, сначала пройдите её."
+            prefillOrigin = null
+        }
         LaunchedEffect(browser) {
             val view = browser ?: return@LaunchedEffect
             try {

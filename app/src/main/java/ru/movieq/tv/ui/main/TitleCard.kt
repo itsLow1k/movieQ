@@ -24,6 +24,7 @@ import kotlinx.coroutines.*
 import ru.movieq.tv.MainActivity
 import ru.movieq.tv.RelatedSearchActivity
 import ru.movieq.tv.data.AppPreferences
+import ru.movieq.tv.data.TorrentLibraryEntry
 import ru.movieq.tv.data.TorrentHistoryStore
 import ru.movieq.tv.data.WatchStatus
 import ru.movieq.tv.data.poster.PosterServices
@@ -33,18 +34,17 @@ import ru.movieq.tv.domain.model.*
 import ru.movieq.tv.domain.poster.PosterSettings
 import ru.movieq.tv.ui.common.TorrentPoster
 import ru.movieq.tv.ui.common.TvButtonSurface
-import ru.movieq.tv.ui.settings.Choice
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvDialogPanel
 
 @Composable
 internal fun TitleButton(
     text: String, modifier: Modifier = Modifier, primary: Boolean = false,
-    enabled: Boolean = true, icon: HomeIcon? = null, onClick: () -> Unit
+    enabled: Boolean = true, icon: HomeIcon? = null, selected: Boolean? = null, onClick: () -> Unit
 ) {
     TvButtonSurface(
         modifier.heightIn(min = if (primary) 48.dp else 44.dp),
-        primary = primary, enabled = enabled, titleAction = true,
+        primary = primary, enabled = enabled, selected = selected, titleAction = true,
         padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), onClick = onClick
     ) { ink, _ ->
         if (icon != null) HomeGlyph(icon, ink)
@@ -60,16 +60,18 @@ internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
     val library = remember { AppPreferences(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val key = remember(item) { TorrentHistoryStore.libraryKey(item) }
-    var favorite by remember(key) { mutableStateOf(false) }
+    var entry by remember(key) { mutableStateOf<TorrentLibraryEntry?>(null) }
+    var libraryRevision by remember(key) { mutableIntStateOf(0) }
     var selecting by rememberSaveable(key) { mutableStateOf(false) }
     var marking by rememberSaveable(key) { mutableStateOf(false) }
-    LaunchedEffect(key) {
-        try {
-            favorite = withContext(Dispatchers.IO) {
-                library.getTorrentLibraryAsync().any { it.id == key && it.favorite }
-            }
-        } catch (_: java.io.IOException) {
-            Toast.makeText(context, "Не удалось загрузить избранное", Toast.LENGTH_SHORT).show()
+    val libraryChanged = {
+        libraryRevision++
+        changed()
+    }
+    LaunchedEffect(key, libraryRevision) {
+        val entries = libraryOperation(context, "Не удалось загрузить библиотеку", library::getTorrentLibraryAsync)
+        if (entries != null) {
+            entry = entries.firstOrNull { it.id == key }
         }
     }
     LaunchedEffect(key, item.genres, item.releaseYear) {
@@ -80,20 +82,26 @@ internal fun TitleActions(details: TitleDetails, changed: () -> Unit) {
             if (updated == true) changed()
         }
     }
-    TitleButton(if (favorite) "Из избранного" else "В избранное", Modifier.fillMaxWidth()) {
+    val watching = entry?.watchStatus == WatchStatus.WATCHING
+    TitleButton("Смотрю", Modifier.fillMaxWidth(), selected = watching, icon = HomeIcon.CHECK.takeIf { watching }) {
         scope.launch {
-            try {
-                favorite = withContext(Dispatchers.IO) { library.toggleTorrentFavoriteAsync(item) }
-                changed()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                Toast.makeText(context, "Не удалось изменить избранное", Toast.LENGTH_SHORT).show()
+            val saved = libraryOperation(context, "Не удалось изменить статус просмотра") {
+                library.toggleWatching(item)
             }
+            if (saved != null) libraryChanged()
+        }
+    }
+    val favorite = entry?.favorite == true
+    TitleButton("Избранное", Modifier.fillMaxWidth(), selected = favorite, icon = HomeIcon.CHECK.takeIf { favorite }) {
+        scope.launch {
+            val saved = libraryOperation(context, "Не удалось изменить избранное") {
+                library.toggleTorrentFavoriteAsync(item)
+            }
+            if (saved != null) libraryChanged()
         }
     }
     TitleButton("В библиотеку", Modifier.fillMaxWidth()) { marking = true }
-    if (marking) LibraryItemDialog(item, scope, changed) { marking = false }
+    if (marking) LibraryItemDialog(item, scope, libraryChanged) { marking = false }
     val query = details.relatedQuery
     TitleButton("Искать в другом источнике", Modifier.fillMaxWidth(), enabled = query.isNotBlank()) {
         selecting = true
@@ -167,28 +175,24 @@ internal fun openTrailer(url: String, launch: (Intent) -> Unit): Boolean {
 }
 
 @Composable
-internal fun TorrentCard(item: TorrentItem, changed: () -> Unit, close: () -> Unit, play: (TorrentItem, WatchStatus?) -> Unit) {
+internal fun TorrentCard(item: TorrentItem, changed: () -> Unit, close: () -> Unit, play: (TorrentItem) -> Unit) {
     val services = PosterServices.get(LocalContext.current)
     val settings by services.settings.collectAsState()
     val details by produceState(TitleDetails.from(item), item, settings) {
         value = TitleDetails.from(item)
         if (settings.isEnabled) value = withContext(Dispatchers.IO) { services.details(item, settings) }
     }
-    TorrentCardContent(details, services, settings, changed, close,
-        play = { play(details.libraryItem(), null) },
-        playWithStatus = { play(details.libraryItem(), it) })
+    TorrentCardContent(details, services, settings, changed, close) { play(details.libraryItem()) }
 }
 
 @Composable
 internal fun TorrentCardContent(
     details: TitleDetails, services: PosterLoader, settings: PosterSettings,
-    changed: () -> Unit, close: () -> Unit, play: () -> Unit,
-    playWithStatus: ((WatchStatus) -> Unit)? = null
+    changed: () -> Unit, close: () -> Unit, play: () -> Unit
 ) {
     val context = LocalContext.current
     val item = details.item
     val focus = remember { FocusRequester() }
-    var choosingStatus by rememberSaveable(TorrentHistoryStore.libraryKey(item)) { mutableStateOf(false) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Row(Modifier.fillMaxWidth(.88f).padding(vertical = 27.dp).tvDialogPanel()
             .testTag("title-card").padding(24.dp),
@@ -208,9 +212,6 @@ internal fun TorrentCardContent(
             }
             Column(Modifier.width(242.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TitleButton("Открыть в TorrServe", Modifier.fillMaxWidth().focusRequester(focus), primary = true, onClick = play)
-                if (playWithStatus != null) TitleButton("Открыть с отметкой", Modifier.fillMaxWidth()) {
-                    choosingStatus = true
-                }
                 TitleActions(details, changed)
                 details.trailer?.let { url ->
                     TitleButton("Трейлер", Modifier.fillMaxWidth()) {
@@ -223,9 +224,5 @@ internal fun TorrentCardContent(
             }
         }
         LaunchedEffect(item) { focus.requestFocus() }
-    }
-    if (choosingStatus && playWithStatus != null) {
-        LibraryChoices("Открыть с отметкой", item.title, "", WatchStatus.entries.map { Choice(it.label, it.name) },
-            close = { choosingStatus = false }) { playWithStatus(WatchStatus.valueOf(it)) }
     }
 }

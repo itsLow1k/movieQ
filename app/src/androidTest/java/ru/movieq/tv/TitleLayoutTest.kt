@@ -64,7 +64,7 @@ class TitleLayoutTest {
             if (withTrailer) compose.runOnIdle { trailer = "https://youtu.be/12345678901" }
             primary.assertIsFocused().assertHeightIsAtLeast(48.dp)
             val bounds = primary.getUnclippedBoundsInRoot()
-            val actions = listOf("избранно", "В библиотеку", "Искать в другом источнике") +
+            val actions = listOf("Смотрю", "Избранное", "В библиотеку", "Искать в другом источнике") +
                 (if (withTrailer) listOf("Трейлер") else emptyList()) + "Назад"
             for (name in actions) {
                 press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -83,7 +83,7 @@ class TitleLayoutTest {
             TorrentCardContent(TitleDetails(item, "Фильм", 2024), loader, posterSettings, {}, {}, {})
         }
         compose.onNodeWithText("Открыть в TorrServe").assertIsFocused()
-        repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNodeWithTag("related-JacRed").assertIsFocused().assertHeightIsAtLeast(44.dp)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -103,25 +103,54 @@ class TitleLayoutTest {
         var changes by mutableIntStateOf(0)
         try {
             show { Column { TitleActions(TitleDetails.from(film)) { changes++ } } }
+            val watching = compose.onNodeWithText("Смотрю")
+            watching.assertIsNotSelected().performClick()
+            compose.waitUntil(5_000) { changes == 1 }
+            compose.waitUntilAtLeastOneExists(hasText("Смотрю") and isSelected(), 5_000)
+            watching.performClick()
+            compose.waitUntil(5_000) { changes == 2 }
+            compose.waitUntilAtLeastOneExists(hasText("Смотрю") and isNotSelected(), 5_000)
             val action = compose.onNodeWithText("В библиотеку")
             action.performClick()
-            compose.waitUntilAtLeastOneExists(hasText("Смотрю"), 5_000)
-            compose.onNodeWithText("Смотрю").performClick()
-            compose.waitUntil(5_000) { changes == 1 }
+            compose.waitUntilAtLeastOneExists(hasText("В избранное"), 5_000)
+            compose.onNodeWithText("В избранное").performClick()
+            compose.waitUntil(5_000) { changes == 3 }
+            compose.waitUntilAtLeastOneExists(hasText("Избранное") and isSelected(), 5_000)
             action.performClick()
             compose.waitUntilAtLeastOneExists(hasText("Просмотрено"), 5_000)
             compose.onNodeWithText("Просмотрено").performClick()
-            compose.waitUntil(5_000) { changes == 2 }
+            compose.waitUntil(5_000) { changes == 4 }
             action.performClick()
             compose.waitUntilAtLeastOneExists(hasText("В папку «$folder»"), 5_000)
             compose.onNodeWithText("В папку «$folder»").performClick()
-            compose.waitUntil(5_000) { changes == 3 }
+            compose.waitUntil(5_000) { changes == 5 }
             runBlocking {
                 val saved = preferences.getTorrentLibraryAsync().single { it.item.url == film.url }
                 assertEquals(WatchStatus.WATCHED, saved.watchStatus)
+                assertTrue(saved.favorite)
                 assertEquals(setOf(folderId), saved.folderIds)
                 assertEquals("Драма", saved.item.genres)
                 assertTrue(preferences.getLaunchedTorrentsAsync().none { it.url == film.url })
+            }
+            watching.performClick()
+            compose.waitUntil(5_000) { changes == 6 }
+            compose.waitUntilAtLeastOneExists(hasText("Смотрю") and isSelected(), 5_000)
+            runBlocking {
+                val saved = preferences.getTorrentLibraryAsync().single { it.item.url == film.url }
+                assertEquals(WatchStatus.WATCHING, saved.watchStatus)
+                assertTrue(saved.favorite)
+                assertEquals(setOf(folderId), saved.folderIds)
+            }
+            action.performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Убрать из избранного"), 5_000)
+            compose.onNodeWithText("Убрать из избранного").performClick()
+            compose.waitUntil(5_000) { changes == 7 }
+            compose.waitUntilAtLeastOneExists(hasText("Избранное") and isNotSelected(), 5_000)
+            runBlocking {
+                val saved = preferences.getTorrentLibraryAsync().single { it.item.url == film.url }
+                assertFalse(saved.favorite)
+                assertEquals(WatchStatus.WATCHING, saved.watchStatus)
+                assertEquals(setOf(folderId), saved.folderIds)
             }
         } finally {
             runBlocking {

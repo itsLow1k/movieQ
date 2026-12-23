@@ -187,6 +187,7 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
     suspend fun getTorrentLibraryAsync(): List<TorrentLibraryEntry> = library.getTorrentLibraryAsync()
     internal suspend fun getLibrary() = library.getLibrary()
     internal suspend fun setWatchStatus(item: TorrentItem, status: WatchStatus?) = library.setWatchStatus(item, status)
+    internal suspend fun toggleWatching(item: TorrentItem) = library.toggleWatching(item)
     internal suspend fun toggleFolderMembership(item: TorrentItem, folderId: String) = library.toggleFolderMembership(item, folderId)
     internal suspend fun saveFolder(id: String?, name: String) = library.saveFolder(id, name)
     internal suspend fun removeFolder(id: String) = library.removeFolder(id)

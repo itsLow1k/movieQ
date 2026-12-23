@@ -261,7 +261,8 @@ class HdRezkaModeUiTest {
                             override fun onPageFinished(view: android.webkit.WebView, url: String) { loaded.countDown() }
                         }
                         loadDataWithBaseURL(address, """
-                            <form action="/login/" onsubmit="event.preventDefault()">
+                            <a class="login-link-popup" href="#" onclick="event.preventDefault(); document.querySelector('form').hidden = false">Вход</a>
+                            <form hidden action="/login/" onsubmit="event.preventDefault(); window.submissions = (window.submissions || 0) + 1">
                             <input name="email"><input type="password"><button type="submit">Войти</button></form>
                         """.trimIndent(), "text/html", "UTF-8", null)
                     }
@@ -277,6 +278,9 @@ class HdRezkaModeUiTest {
             assertTrue(done.await(5, TimeUnit.SECONDS))
             return value
         }
+        assertEquals("opening", org.json.JSONTokener(evaluate(
+            hdRezkaLoginPrefillScript(address, credentials, openLoginPopup = true)
+        )).nextValue())
         assertEquals("submitted", org.json.JSONTokener(evaluate(hdRezkaLoginPrefillScript(address, credentials))).nextValue())
         assertEquals("wrong-origin", org.json.JSONTokener(evaluate(
             hdRezkaLoginPrefillScript("https://other-prefill-fixture.invalid/", HdRezkaCredentials("other", "other"))
@@ -287,6 +291,83 @@ class HdRezkaModeUiTest {
         assertEquals(credentials.login, fields.getString(0))
         assertEquals(credentials.password, fields.getString(1))
         assertFalse(fields.getBoolean(2))
+        assertEquals("1", evaluate("window.submissions"))
+    }
+
+    @Test fun oneClickSubmitsTheLoginFormWhenItOpensAsynchronously() = withCleanHdRezkaCredentials {
+        HdRezkaCredentialsStore(context).save(HdRezkaCredentials("fixture@example.com", "fixture-password"))
+        val address = "https://delayed-prefill.invalid/"
+        compose.runOnUiThread {
+            compose.activity.setContent { SourceWebsitePreview(address, listOf(address), onDismiss = {}) }
+        }
+        lateinit var browser: WebView
+        onView(isAssignableFrom(WebView::class.java)).inRoot(isDialog()).check { view, _ ->
+            browser = view as WebView
+        }
+        compose.runOnUiThread {
+            browser.loadDataWithBaseURL(address, """
+                <title>Login fixture</title>
+                <button class="login-link-popup"
+                    onclick="setTimeout(() => document.querySelector('form').hidden = false, 300)">Вход</button>
+                <form hidden onsubmit="event.preventDefault(); document.title =
+                    document.querySelector('[name=email]').value === 'fixture@example.com' &&
+                    document.querySelector('[type=password]').value === 'fixture-password' ? 'Submitted' : 'Invalid'">
+                    <input type="email" name="email"><input type="password"><button type="submit">Войти</button>
+                </form>
+            """.trimIndent(), "text/html", "UTF-8", address)
+        }
+        compose.waitUntil(5_000) {
+            compose.runOnUiThread { browser.title == "Login fixture" && browser.url == address }
+        }
+        compose.onNodeWithTag("hdrezka-website-prefill").performClick()
+        try {
+            compose.waitUntil(5_000) { compose.runOnUiThread { browser.title == "Submitted" } }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError(compose.onNodeWithTag("source-website-controls").printToString(), failure)
+        }
+    }
+
+    @Test fun brokenSearchPostersFallBackToTheHdRezkaTitlePage() = runBlocking {
+        val origin = "https://poster-fixture.invalid/".toHttpUrl()
+        val page = checkNotNull(origin.resolve("/films/12-film.html"))
+        val mirrorPoster = checkNotNull(origin.resolve("/search-poster.jpg"))
+        val cdnPoster = "https://cdn-fixture.invalid/search-poster.jpg".toHttpUrl()
+        val image = java.io.ByteArrayOutputStream().use { output ->
+            val bitmap = Bitmap.createBitmap(32, 48, Bitmap.Config.ARGB_8888)
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            bitmap.recycle()
+            output.toByteArray()
+        }
+        val requested = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requested.add(request.url.toString())
+            val (code, body) = when (request.url) {
+                mirrorPoster -> {
+                    assertEquals(page.toString(), request.header("Referer"))
+                    403 to "".toResponseBody()
+                }
+                cdnPoster -> {
+                    assertEquals(origin.toString(), request.header("Referer"))
+                    assertNull(request.header("Cookie"))
+                    404 to "".toResponseBody()
+                }
+                page -> 200 to """<meta property="og:image" content="/detail-poster.jpg">""".toResponseBody()
+                else -> 200 to image.toResponseBody()
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(code).message("Fixture").body(body).build()
+        }.build()
+        val title = HdRezkaTitle(page, "Фильм", "", "", listOf(mirrorPoster, cdnPoster))
+        val loader = HdRezkaPosterLoader()
+        val client = HdRezkaClient(origin, http)
+        val poster = loader.load(title, client)
+        assertEquals(32, poster?.width)
+        assertSame(poster, loader.load(title, client))
+        assertEquals(
+            listOf(mirrorPoster.toString(), cdnPoster.toString(), page.toString(), "${origin}detail-poster.jpg"),
+            requested
+        )
     }
 
     private fun withCleanHdRezkaCredentials(block: (SharedPreferences) -> Unit) {
@@ -606,6 +687,7 @@ class HdRezkaModeUiTest {
         waitForFocus("Сохранённый сериал")
         compose.onNodeWithText("Сохранённый запрос").assertIsDisplayed()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("main-settings").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("main-settings").performClick()
         compose.onNode(hasText("Домены HDRezka") and hasClickAction()).performScrollTo().performClick()
         compose.onNodeWithText("Добавить домен").performClick()

@@ -176,10 +176,23 @@ internal class TorrentLibraryStore(
         TorrentLibrary(entries, folders)
     }
 
-    suspend fun setWatchStatus(item: TorrentItem, status: WatchStatus?) = torrentHistoryMutex.withLock {
-        val entry = enrichedEntry(dataStore.data.first(), item)
+    suspend fun setWatchStatus(item: TorrentItem, status: WatchStatus?) = updateWatchStatus(item) { _, _ -> status }
+
+    suspend fun toggleWatching(item: TorrentItem) = updateWatchStatus(item) { prefs, id ->
+        WatchStatus.WATCHING.takeUnless { status ->
+            libraryItems(prefs, watchKey(status)).any { torrentHistory.key(it) == id }
+        }
+    }
+
+    private suspend fun updateWatchStatus(
+        item: TorrentItem, resolveStatus: (Preferences, String) -> WatchStatus?
+    ) = torrentHistoryMutex.withLock {
+        val prefs = dataStore.data.first()
+        val entry = enrichedEntry(prefs, item)
+        val id = torrentHistory.key(entry)
+        val status = resolveStatus(prefs, id)
         needsReconciliation = true
-        dataStore.edit { writeWatchStatus(it, torrentHistory.key(entry), entry, status) }
+        dataStore.edit { writeWatchStatus(it, id, entry, status) }
         reconcilePayloads()
     }
 

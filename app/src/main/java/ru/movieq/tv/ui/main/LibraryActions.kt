@@ -46,7 +46,10 @@ internal fun LibraryItemDialog(item: TorrentItem, scope: CoroutineScope, changed
     val entry = saved.entries.firstOrNull { it.id == TorrentHistoryStore.libraryKey(item) }
     val statuses = WatchStatus.entries.associateBy { it.name }
     val statusOptions = statuses.values.map { Choice(it.label, it.name) }
+    val favorite = entry?.favorite == true
+    val favoriteOption = Choice(if (favorite) "Убрать из избранного" else "В избранное", "favorite")
     val options = statusOptions + listOfNotNull(Choice("Снять отметку", "none").takeIf { entry?.watchStatus != null }) +
+        favoriteOption +
         saved.folders.map {
             val label = if (it.id in entry?.folderIds.orEmpty()) "Убрать из папки «${it.name}»"
                 else "В папку «${it.name}»"
@@ -58,6 +61,7 @@ internal fun LibraryItemDialog(item: TorrentItem, scope: CoroutineScope, changed
             val savedChange = libraryOperation(context, "Не удалось изменить запись") {
                 when (value) {
                     "none" -> library.setWatchStatus(item, null)
+                    "favorite" -> library.setTorrentFavoriteAsync(item, !favorite)
                     in statuses -> library.setWatchStatus(item, statuses.getValue(value))
                     else -> library.toggleFolderMembership(item, value)
                 }

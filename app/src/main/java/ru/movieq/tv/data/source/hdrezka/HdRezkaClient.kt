@@ -80,6 +80,19 @@ internal class HdRezkaClient(
     private val session: CookieJar = HdRezkaSession()
 ) {
     private val http = calls(session)
+    private val posterHttp = ExternalNetwork.calls(httpClient) {
+        cookieJar(object : CookieJar {
+            override fun loadForRequest(url: HttpUrl): List<Cookie> =
+                if (HdRezkaSite.isSameOrigin(origin, url.toString())) session.loadForRequest(url) else emptyList()
+
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                if (HdRezkaSite.isSameOrigin(origin, url.toString())) session.saveFromResponse(url, cookies)
+            }
+        })
+        followRedirects(true)
+        followSslRedirects(false)
+        connectTimeout(4, TimeUnit.SECONDS).callTimeout(8, TimeUnit.SECONDS)
+    }
     private val loginHttp by lazy {
         if (session is HdRezkaSession && HdRezkaBrowserSession.hasCookieStore) {
             calls(object : CookieJar by session {
@@ -238,8 +251,17 @@ internal class HdRezkaClient(
         throw IOException("Не удалось открыть страницу после входа · цикл или слишком много перенаправлений")
     }
 
-    suspend fun detailPoster(title: HdRezkaTitle): HttpUrl? = withContext(Dispatchers.Default) {
-        HdRezkaParser.detailPoster(html(title.url), title.url)
+    suspend fun detailPosters(title: HdRezkaTitle): List<HttpUrl> = withContext(Dispatchers.Default) {
+        HdRezkaParser.detailPosters(html(title.url), title.url)
+    }
+
+    fun posterCall(url: HttpUrl, page: HttpUrl): Call {
+        val referer = page.newBuilder().query(null).fragment(null)
+        if (!HdRezkaSite.isSameOrigin(page, url.toString())) referer.encodedPath("/")
+        val request = Request.Builder().url(url).header("Accept", "image/*").header("Referer", referer.build().toString()).apply {
+            HdRezkaBrowserSession.userAgent?.let { header("User-Agent", it) }
+        }.build()
+        return posterHttp.newCall(request)
     }
 
     suspend fun episodes(

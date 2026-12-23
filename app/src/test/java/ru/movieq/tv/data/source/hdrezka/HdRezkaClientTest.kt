@@ -98,14 +98,25 @@ class HdRezkaClientTest {
     @Test fun posterLinksUseLazyArtworkAndCanFallBackToTheTitlePage() {
         val listing = Jsoup.parse(
             """<div class="b-content__inline_item">
-                <div class="b-content__inline_item-cover"><img src="/blank.gif" data-src="//cdn.example/covers/film.jpg"></div>
+                <div class="b-content__inline_item-cover">
+                    <img src="/blank.gif" data-src="//cdn.example/covers/film.jpg" data-original="/covers/film.jpg">
+                </div>
                 <div class="b-content__inline_item-link"><a href="/films/12-film.html">Фильм</a><div>1999</div></div>
             </div>""", origin.toString()
         )
         val title = HdRezkaParser.titles(listing, origin).single()
-        assertEquals("https://cdn.example/covers/film.jpg", title.posterUrl.toString())
-        val detail = Jsoup.parse("""<meta property="og:image" content="/covers/detail.jpg">""")
-        assertEquals("https://catalog.example/covers/detail.jpg", HdRezkaParser.detailPoster(detail, title.url).toString())
+        assertEquals(
+            listOf("https://catalog.example/covers/film.jpg", "https://cdn.example/covers/film.jpg"),
+            title.posterUrls.map { it.toString() }
+        )
+        val detail = Jsoup.parse("""
+            <meta property="og:image" content="/covers/detail.jpg">
+            <div class="b-sidecover"><img src="//cdn.example/covers/full.jpg"></div>
+        """.trimIndent())
+        assertEquals(
+            listOf("https://catalog.example/covers/detail.jpg", "https://cdn.example/covers/full.jpg"),
+            HdRezkaParser.detailPosters(detail, title.url).map { it.toString() }
+        )
     }
 
     @Test fun searchPreservesDifferentTitlesAcrossPagesEvenWhenNamesMatch() = runBlocking {

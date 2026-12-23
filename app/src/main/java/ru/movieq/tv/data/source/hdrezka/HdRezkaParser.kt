@@ -9,7 +9,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 internal data class HdRezkaTitle(
-    val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrl: HttpUrl? = null,
+    val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrls: List<HttpUrl> = emptyList(),
     val genres: String = ""
 )
 internal data class HdRezkaTranslation(val id: Int, val title: String, val requiresPremium: Boolean = false)
@@ -78,8 +78,8 @@ internal object HdRezkaParser {
             val name = link?.text().orEmpty().ifBlank { label?.ownText().orEmpty() }
                 .ifBlank { card.selectFirst("img[alt]")?.attr("alt").orEmpty() }
             val address = link?.absUrl("href").orEmpty().ifBlank { card.attr("data-url") }
-            val poster = posterImage(card.selectFirst(".b-content__inline_item-cover img, img[itemprop=image]"), origin)
-            title(origin, address, name, card.selectFirst(".b-content__inline_item-link div")?.text().orEmpty(), poster)
+            val posters = posterImages(card.selectFirst(".b-content__inline_item-cover img, img[itemprop=image]"), origin)
+            title(origin, address, name, card.selectFirst(".b-content__inline_item-link div")?.text().orEmpty(), posters)
         }
         if (cards.isNotEmpty() && titles.isEmpty()) throw IOException("HDRezka вернула карточки в неизвестном формате")
         return titles.distinctBy { it.url }
@@ -89,22 +89,25 @@ internal object HdRezkaParser {
         document.select(".b-search__live_section li a[href]").mapNotNull { link ->
             val name = link.selectFirst(".enty")?.text().orEmpty().ifBlank { link.ownText() }
             val description = link.clone().apply { select(".enty, .rating").remove() }.text()
-            val poster = posterImage(link.selectFirst("img"), origin)
-            title(origin, link.absUrl("href"), name, description.takeIf { it != name }.orEmpty(), poster)
+            val posters = posterImages(link.selectFirst("img"), origin)
+            title(origin, link.absUrl("href"), name, description.takeIf { it != name }.orEmpty(), posters)
         }.distinctBy { it.url }
 
     fun isEmptySearch(document: Document): Boolean =
         noMatches.containsMatchIn((document.getElementById("dle-content") ?: document.body()).text())
 
-    fun detailPoster(document: Document, page: HttpUrl): HttpUrl? =
-        posterImage(document.selectFirst(".b-sidecover img, img[itemprop=image]"), page)
-            ?: posterUrl(document.selectFirst("meta[property=og:image]")?.attr("content").orEmpty(), page)
+    fun detailPosters(document: Document, page: HttpUrl): List<HttpUrl> {
+        val images = posterImages(document.selectFirst(".b-sidecover img, img[itemprop=image]"), page)
+        val socialImage = posterUrl(document.selectFirst("meta[property=og:image]")?.attr("content").orEmpty(), page)
+        return (images + listOfNotNull(socialImage)).distinct()
+            .sortedBy { !HdRezkaSite.isSameOrigin(page, it.toString()) }
+    }
 
-    private fun posterImage(image: Element?, page: HttpUrl): HttpUrl? {
-        if (image == null) return null
-        return listOf("data-src", "data-original", "src").firstNotNullOfOrNull { name ->
+    private fun posterImages(image: Element?, page: HttpUrl): List<HttpUrl> {
+        if (image == null) return emptyList()
+        return listOf("data-src", "data-original", "src").mapNotNull { name ->
             posterUrl(image.attr(name), page)
-        }
+        }.distinct().sortedBy { !HdRezkaSite.isSameOrigin(page, it.toString()) }
     }
 
     private fun posterUrl(address: String, page: HttpUrl): HttpUrl? {
@@ -117,7 +120,7 @@ internal object HdRezkaParser {
     }
 
     private fun title(
-        origin: HttpUrl, address: String, name: String, description: String, poster: HttpUrl?
+        origin: HttpUrl, address: String, name: String, description: String, posters: List<HttpUrl>
     ): HdRezkaTitle? {
         if (address.isBlank() || name.isBlank()) return null
         val url = origin.resolve(address) ?: return null
@@ -129,7 +132,7 @@ internal object HdRezkaParser {
             "anime" -> "Аниме"
             else -> ""
         }
-        return HdRezkaTitle(url.newBuilder().query(null).fragment(null).build(), name, description, type, poster)
+        return HdRezkaTitle(url.newBuilder().query(null).fragment(null).build(), name, description, type, posters)
     }
 
     fun details(document: Document, title: HdRezkaTitle): HdRezkaDetails {
