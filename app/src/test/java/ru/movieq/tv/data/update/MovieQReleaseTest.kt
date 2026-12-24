@@ -18,6 +18,14 @@ class MovieQReleaseTest {
         assertNull(MovieQRelease.selectAsset(release, "2.0.0"))
     }
 
+    @Test fun offersNumericReleaseToBothPreviousVersions() {
+        val update = release("1.2.3")
+        for (installed in listOf("1.2.2", "1.2.2a")) {
+            assertEquals("1.2.3", MovieQRelease.selectAsset(update, installed, "1.2.2a")?.version)
+        }
+        assertEquals("1.2.3a", MovieQRelease.selectAsset(release("1.2.3a"), "1.2.3")?.version)
+    }
+
     @Test fun ordersLetterFixesAfterTheirBaseAndBeforeTheNextPatch() {
         assertEquals("1.2.2a", MovieQRelease.selectAsset(release("1.2.2a"), "1.2.2")?.version)
         assertNull(MovieQRelease.selectAsset(release("1.2.2"), "1.2.2a"))
