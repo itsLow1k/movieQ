@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class OfflineSearchLiveTest {
+    @get:org.junit.Rule val htmlMode: org.junit.rules.TestRule = HtmlModeRule()
     @get:org.junit.Rule val compose = androidx.compose.ui.test.junit4.v2.createEmptyComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private lateinit var activity: OfflineSearchDebugActivity
@@ -120,7 +121,7 @@ class OfflineSearchLiveTest {
             assertFalse(activity.model.searchState.value.inProgress)
             assertTrue(activity.model.searchState.value.status.orEmpty().contains("Cloudflare"))
             assertSame(activity.localView, activity.search.getChallengeWebView())
-            activity.loadLocalPage("<title>Ready</title><a href='login.php?logout'>Logout</a>" +
+            activity.loadLocalPage("<title>Ready</title><script>window.BB = {IS_GUEST: !!''};</script>" +
                 "<a href='tracker.php'>Search</a><table id='tor-tbl'></table>", hidden = false)
         }
         awaitUi("Local verification did not finish") { activity.localView.title == "Ready" && activity.localView.progress == 100 }

@@ -138,6 +138,17 @@ class HdRezkaModeUiTest {
 
     @get:Rule val rules: RuleChain = RuleChain.outerRule(seed).around(compose)
 
+    @Test fun searchSettingsOnlyShowHistoryForHdRezka() {
+        compose.onNodeWithTag("main-settings").performClick()
+        compose.onNodeWithText("Поиск и история").performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onNodeWithText("Сначала показывать").assertDoesNotExist()
+        compose.onNodeWithText("Результатов за один раз").assertDoesNotExist()
+        compose.onNodeWithText("Источник постеров").assertDoesNotExist()
+        compose.onNodeWithText("Количество недавних открытий").assertExists()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Сохранять запросы").assertIsFocused()
+    }
+
     @Test fun returningFromRecentShowsTheEntireContinueWatchingCard() {
         val item = TorrentItem(title = "На полпути", url = "https://example.test/films/return.html",
             source = TorrentSource.HD_REZKA)

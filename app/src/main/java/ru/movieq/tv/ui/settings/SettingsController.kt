@@ -410,7 +410,7 @@ class SettingsController internal constructor(
                         val heading = when (selectedSection) {
                             SettingsSection.ACCOUNT -> "Настройки источника"
                             SettingsSection.TORR_SERVER -> "Сервер воспроизведения"
-                            SettingsSection.SEARCH -> "Результаты и история"
+                            SettingsSection.SEARCH -> if (source == SourceSearchMode.HD_REZKA) "История" else "Результаты и история"
                             SettingsSection.CURSOR -> "Курсор в браузере"
                             SettingsSection.ADVANCED -> "Параметры приложения"
                             SettingsSection.NETWORK -> "Подключение приложения"
@@ -446,7 +446,7 @@ class SettingsController internal constructor(
                                 when (selectedSection) {
                                     SettingsSection.ACCOUNT -> SourceSection(auth)
                                     SettingsSection.TORR_SERVER -> TorrServerSection()
-                                    SettingsSection.SEARCH -> SearchSection()
+                                    SettingsSection.SEARCH -> SearchSection(source)
                                     SettingsSection.CURSOR -> CursorSection(cursor)
                                     SettingsSection.ADVANCED -> AdvancedSection()
                                     SettingsSection.NETWORK -> NetworkSection(
@@ -755,7 +755,13 @@ class SettingsController internal constructor(
     }
 
     @Composable
-    private fun SearchSection() {
+    private fun SearchSection(source: SourceSearchMode) {
+        if (source != SourceSearchMode.HD_REZKA) TorrentResultsSettings()
+        HistorySettings()
+    }
+
+    @Composable
+    private fun TorrentResultsSettings() {
         rows.Group("Результаты поиска", "sort") {
             rows.SettingRow("sort", "Сначала показывать", sortModeLabel(drafts.draftSearchSettings.sortMode)) {
                 choiceRequest = ChoiceRequest("Сортировка", "", drafts.draftSearchSettings.sortMode.toString(),
@@ -773,6 +779,10 @@ class SettingsController internal constructor(
             showChoice = { choiceRequest = it },
             showEditor = { editorRequest = it }
         )
+    }
+
+    @Composable
+    private fun HistorySettings() {
         rows.Group("История запросов", "history") {
             val search = drafts.draftSearchSettings
             rows.SettingRow("history", "Сохранять запросы", checked = search.historyEnabled) {

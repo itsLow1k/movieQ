@@ -73,7 +73,12 @@ object RuTrackerPagePolicy {
           else if (${captcha.javascript()}.test(html)) problem = '$CAPTCHA';
           else if (${login.javascript()}.test(html) || ${loggedOut.javascript()}.test(doc.body ? doc.body.textContent : '')) problem = '$LOGIN';
           var links = Array.prototype.slice.call(doc.querySelectorAll('a[href]'));
-          var loggedIn = links.some(function(link) {
+          // DOMParser does not execute scripts on fetched pages. Read the site flag as data.
+          var config = Array.prototype.find.call(doc.querySelectorAll('head script'), function(script) {
+            return /^\s*window\.BB\s*=\s*\{/.test(script.textContent);
+          });
+          var guest = config && /\bIS_GUEST\s*:\s*(?:!!(['"])(1?)\1|(true|false))\s*[,}]/.exec(config.textContent);
+          var loggedIn = guest ? (guest[2] === '' || guest[3] === 'false') : links.some(function(link) {
             var href = link.getAttribute('href') || '';
             if (!${logoutLink.javascript()}.test(href)) return false;
             try {

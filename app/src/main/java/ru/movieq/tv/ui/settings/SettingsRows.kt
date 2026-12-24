@@ -82,7 +82,12 @@ internal class SettingsRows(
             SourceSearchMode.HTML -> listOf("domain", "login", "cookies", "pages", "mode")
         }
         SettingsSection.TORR_SERVER -> listOf("server", "serverApp", "package", "timeout")
-        SettingsSection.SEARCH -> listOf("sort", "results", "posterEnabled", "posterProvider", "posterTmdb", "posterKinopoisk", "history", "queries", "clear", "clearNow", "recent", "files")
+        SettingsSection.SEARCH -> buildList {
+            if (sourceMode() != SourceSearchMode.HD_REZKA) {
+                addAll(listOf("sort", "results", "posterEnabled", "posterProvider", "posterTmdb", "posterKinopoisk"))
+            }
+            addAll(listOf("history", "queries", "clear", "clearNow", "recent", "files"))
+        }
         SettingsSection.CURSOR -> listOf("cursorStep", "cursorAcceleration", "cursorSpeed", "cursorDelay", "cursorReset")
         SettingsSection.ADVANCED -> listOf("appUpdate", "logs")
         SettingsSection.NETWORK -> listOf("proxyMode", "proxyAddress", "proxyAuth")

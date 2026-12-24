@@ -38,7 +38,13 @@ class RuTrackerAvailabilityLoadingTest {
             val site: RuTrackerSite = RuTrackerSite.DEFAULT
         )
         val tracker = "<a href='tracker.php'>Поиск</a><table id='tor-tbl'></table>"
+        val member = "<script>window.BB = { IS_GUEST: !!'', };</script>"
+        val guest = "<script>window.BB = { IS_GUEST: !!'1', };</script>"
         val pages = listOf(
+            Page(RuTrackerAvailabilityPolicy.probeUrl, member + tracker, true, null),
+            Page(RuTrackerSite.DEFAULT.indexUrl, member + forum, true, null),
+            Page(RuTrackerAvailabilityPolicy.probeUrl, guest + tracker + "<a href='login.php?logout'>X</a>", true, RuTrackerAvailabilityPolicy.LOGIN_REQUIRED),
+            Page(RuTrackerAvailabilityPolicy.probeUrl, member + login, true, RuTrackerAvailabilityPolicy.LOGIN_REQUIRED),
             Page(RuTrackerAvailabilityPolicy.probeUrl, tracker, true, RuTrackerAvailabilityPolicy.LOGIN_REQUIRED),
             Page(RuTrackerAvailabilityPolicy.probeUrl, tracker + "<a href='https://example.invalid/forum/login.php?logout'>X</a>", true, RuTrackerAvailabilityPolicy.LOGIN_REQUIRED),
             Page(RuTrackerAvailabilityPolicy.probeUrl, tracker + "<a href='login.php?logout'>Выход</a>", true, null),
