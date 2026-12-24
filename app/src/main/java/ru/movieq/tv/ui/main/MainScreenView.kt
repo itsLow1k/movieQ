@@ -331,8 +331,12 @@ class MainScreenView(
                         searchReady && !search.inProgress -> lastSearch
                         else -> null
                     }
-                    Header(compact, narrowHeader, headerReturn ?: if (featured != null) focus.continueWatchingFocusRequester else searchEntry,
-                        search.canResumeResults)
+                    val headerDown = when {
+                        headerReturn == focus.serverAppFocusRequester -> focus.serverAppFocusRequester
+                        featured != null -> focus.continueWatchingFocusRequester
+                        else -> headerReturn ?: searchEntry
+                    }
+                    Header(compact, narrowHeader, headerDown, search.canResumeResults)
                     Spacer(Modifier.height(headerGap))
                     HomeScrollColumn(
                         Modifier.weight(1f).fillMaxWidth(),
@@ -341,7 +345,7 @@ class MainScreenView(
                         if (featured != null) {
                             ContinueWatching(
                                 featured, posterLoader, compactFeature,
-                                Modifier.revealHomeRow().focusRequester(focus.continueWatchingFocusRequester).onFocusChanged {
+                                Modifier.focusRequester(focus.continueWatchingFocusRequester).onFocusChanged {
                                     feedFocused = it.hasFocus
                                     if (it.hasFocus) {
                                         focus.lastSearch = null
@@ -541,8 +545,11 @@ class MainScreenView(
             Column(Modifier.fillMaxWidth().testTag("search-area").padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.fillMaxWidth().onFocusChanged { searchPanelHasFocus = it.hasFocus }.focusGroup()) {
-                    if (searchReady) homeSearch.SearchForm(search, recoveryAvailable, compact, afterHistory)
-                    else SearchAccess(auth)
+                    if (searchReady) {
+                        val buttonsUp = if (sourceUpTarget == focus.continueWatchingFocusRequester) sourceUpTarget
+                            else focus.settingsButtonFocusRequester
+                        homeSearch.SearchForm(search, recoveryAvailable, compact, afterHistory, buttonsUp)
+                    } else SearchAccess(auth)
                 }
                 if (searchReady) {
                     search.status?.takeUnless { it.startsWith("Найдено:") }?.let {

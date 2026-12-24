@@ -52,11 +52,12 @@ internal class HomeFocus {
     var lastSearch by mutableStateOf<FocusRequester?>(null)
     var lastRecent by mutableStateOf<FocusRequester?>(null)
 
-    fun historyTarget(count: Int, enabled: Boolean): FocusRequester {
-        if (!enabled) return historyMoreFocusRequester
-        return lastHistory?.takeIf { it == historyMoreFocusRequester || historyItems.indexOf(it) in 0 until count }
-            ?: historyItems.first()
-    }
+    // The input leads to a query. Returning from a shelf may also restore “Все запросы”.
+    fun queryTarget(count: Int): FocusRequester =
+        lastHistory?.takeIf { historyItems.indexOf(it) in 0 until count } ?: historyItems.first()
+
+    fun historyTarget(count: Int, enabled: Boolean): FocusRequester =
+        if (!enabled || lastHistory == historyMoreFocusRequester) historyMoreFocusRequester else queryTarget(count)
 
     val libraryButtonFocusRequester = FocusRequester()
     val recentShelfFocusRequester = FocusRequester()

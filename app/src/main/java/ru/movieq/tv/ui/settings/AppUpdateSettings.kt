@@ -69,7 +69,6 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
 
     internal fun showUpdate(asset: MovieQRelease.Asset, returning: Boolean = false) {
         val title = "Доступна версия ${asset.version}"
-        val notes = asset.notes.ifBlank { "Описание изменений отсутствует." }
         val canDownload = activity.packageName == MovieQRelease.PACKAGE
         val message = if (canDownload) "Установлена версия ${BuildConfig.VERSION_NAME}."
             else "Обновление с GitHub доступно для обычной сборки movieQ."
@@ -85,8 +84,8 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             }
         }
         dialog = ChoiceRequest(
-            title, "$message\n\n$notes", if (returning) "notes" else choices.first().value, choices,
-            showCancel = false, descriptionMaxLines = 8, onCancel = decline
+            title, message, if (returning) "notes" else choices.first().value, choices,
+            showCancel = false, onCancel = decline
         ) { choice ->
             when (choice) {
                 "notes" -> {

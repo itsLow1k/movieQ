@@ -98,10 +98,16 @@ internal class HomeSearch(
 
 
     @Composable
-    fun SearchForm(search: SearchUiState, recoveryAvailable: Boolean, compact: Boolean, afterHistory: FocusRequester?) {
+    fun SearchForm(
+        search: SearchUiState,
+        recoveryAvailable: Boolean,
+        compact: Boolean,
+        afterHistory: FocusRequester?,
+        buttonsUp: FocusRequester
+    ) {
         val searchEnabled = !search.inProgress && voiceState == VoiceSearchController.State.IDLE
         val downTarget = when {
-            searchEnabled && search.history.isNotEmpty() -> focus.historyTarget(search.history.size, true)
+            searchEnabled && search.history.isNotEmpty() -> focus.queryTarget(search.history.size)
             else -> afterHistory
         }
         val buttonDown = if (searchEnabled && search.history.isNotEmpty()) focus.historyMoreFocusRequester else downTarget
@@ -133,7 +139,7 @@ internal class HomeSearch(
                     .focusProperties {
                         left = if (voiceActive) focus.sourceSelectorFocusRequester else focus.searchInputFocusRequester
                         if (searchEnabled) right = focus.searchButtonFocusRequester
-                        up = focus.settingsButtonFocusRequester
+                        up = buttonsUp
                         buttonDown?.let { down = it }
                     },
                 enabled = !search.inProgress
@@ -148,7 +154,7 @@ internal class HomeSearch(
                     .focusProperties {
                         right = FocusRequester.Cancel
                         left = focus.voiceButtonFocusRequester
-                        up = if (recoveryAvailable) focus.serverAppFocusRequester else focus.settingsButtonFocusRequester
+                        up = if (recoveryAvailable) focus.serverAppFocusRequester else buttonsUp
                         buttonDown?.let { down = it }
                     },
                 primary = true,

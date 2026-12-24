@@ -82,6 +82,10 @@ import ru.movieq.tv.ui.settings.HdRezkaDomainsDialog
 import ru.movieq.tv.ui.settings.HdRezkaLoginDialog
 import ru.movieq.tv.ui.settings.SettingsController
 import ru.movieq.tv.ui.settings.SourceWebsitePreview
+import kotlinx.coroutines.flow.MutableStateFlow
+import ru.movieq.tv.ui.main.MainScreenView
+import ru.movieq.tv.ui.state.SearchUiState
+import ru.movieq.tv.ui.state.TorrServerUiState
 import ru.movieq.tv.ui.state.AuthUiState
 import ru.movieq.tv.ui.state.MovieQViewModel
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSession
@@ -133,6 +137,77 @@ class HdRezkaModeUiTest {
     }
 
     @get:Rule val rules: RuleChain = RuleChain.outerRule(seed).around(compose)
+
+    @Test fun returningFromRecentShowsTheEntireContinueWatchingCard() {
+        val item = TorrentItem(title = "На полпути", url = "https://example.test/films/return.html",
+            source = TorrentSource.HD_REZKA)
+        val progress = HdRezkaProgress(context)
+        val key = TorrentHistoryStore.itemKey(item)
+        progress.save(key, 18_000L, 70_000L)
+        val activity = compose.activity
+        fun press(keyCode: Int) {
+            instrumentation.sendKeyDownUpSync(keyCode)
+            compose.waitForIdle()
+        }
+        val up = KeyEvent.KEYCODE_DPAD_UP
+        val down = KeyEvent.KEYCODE_DPAD_DOWN
+        try {
+            compose.runOnUiThread {
+                val screen = MainScreenView(activity,
+                    MutableStateFlow(AuthUiState(source = SourceSearchMode.HD_REZKA, ruTrackerSiteAvailable = true)),
+                    MutableStateFlow(SearchUiState(results = listOf(item), history = listOf("Один", "Два"))),
+                    MutableStateFlow(TorrServerUiState()), object : MainScreenView.Callback {
+                        override fun onSettingsRequested() = Unit
+                        override fun onVoiceSearchRequested() = Unit
+                        override fun onSearchRequested(query: String?) = Unit
+                        override fun onHistoryQuerySelected(query: String?) = Unit
+                        override fun onClearHistoryRequested() = Unit
+                        override fun onTorrentSelected(item: TorrentItem?) = Unit
+                    })
+                val height = (340 * activity.resources.displayMetrics.density).toInt()
+                activity.setContentView(screen.build(), ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height))
+                screen.onUserInteraction()
+            }
+            val play = compose.onNodeWithTag("continue-watching-play")
+            val card = compose.onNodeWithTag("continue-watching")
+            compose.waitUntil(5_000) { play.isDisplayed() }
+            compose.onNodeWithTag("search-input").performSemanticsAction(SemanticsActions.RequestFocus)
+            repeat(2) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            press(down)
+            compose.onNodeWithText("Все запросы").assertIsFocused()
+            press(down)
+            compose.onNode(hasText(item.title) and hasAnyAncestor(hasTestTag("main-recent-list"))).assertIsFocused()
+            card.assertIsNotDisplayed()
+            press(up)
+            compose.onNodeWithText("Все запросы").assertIsFocused()
+            press(up)
+            compose.onNodeWithText("Искать").assertIsFocused()
+            fun checkCard() {
+                press(up)
+                play.assertIsFocused()
+                val row = card.fetchSemanticsNode()
+                assertEquals(row.size.height.toFloat(), row.boundsInRoot.height, 1f)
+                compose.onNodeWithText("00:18 / 01:10").assertIsDisplayed()
+            }
+            checkCard()
+            press(up)
+            compose.onNodeWithTag("main-library").assertIsFocused()
+            press(down)
+            play.assertIsFocused()
+            press(down)
+            compose.onNodeWithTag("search-source-selector").assertIsFocused()
+            press(down)
+            compose.onNodeWithTag("search-input").assertIsFocused()
+            press(down)
+            compose.onNodeWithText("Один").assertIsFocused()
+            press(up)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            compose.onNodeWithContentDescription("Голосовой поиск").assertIsFocused()
+            checkCard()
+        } finally {
+            progress.save(key, 0, 70_000L)
+        }
+    }
 
     @Test fun shortHomeViewportRevealsTheWholeFocusedShelfInBothDirections() {
         val origin = "https://shelf-scroll.invalid/".toHttpUrl()

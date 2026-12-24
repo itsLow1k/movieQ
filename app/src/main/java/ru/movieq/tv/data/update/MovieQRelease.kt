@@ -24,8 +24,7 @@ internal object MovieQRelease {
     const val PACKAGE = "ru.movieq.tv"
     private const val REPOSITORY = "itsLow1k/movieQ"
     private const val APK_LIMIT = 100 * 1024 * 1024L
-    private const val NOTES_LIMIT = 320
-    private val versionPattern = Regex("""(\d+)\.(\d+)\.(\d+)""")
+    private val versionPattern = Regex("""(\d+)\.(\d+)\.(\d+)([a-z]?)""")
     private val digestPattern = Regex("sha256:[a-f0-9]{64}", RegexOption.IGNORE_CASE)
     private val notesListMarker = Regex("""^(?:[-*+] |\d+[.)] )""")
     private val notesLink = Regex("""!?\[([^\]]*)\]\([^)]+\)""")
@@ -34,7 +33,7 @@ internal object MovieQRelease {
         .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
-    data class Asset(val version: String, val url: HttpUrl, val size: Long, val sha256: String, val notes: String, val fullNotes: String)
+    data class Asset(val version: String, val url: HttpUrl, val size: Long, val sha256: String, val fullNotes: String)
 
     suspend fun check(declinedVersion: String? = null): Asset? {
         val request = Request.Builder()
@@ -75,23 +74,19 @@ internal object MovieQRelease {
         check(url != null && url.toString() == expectedUrl && size in 1..APK_LIMIT &&
             digestPattern.matches(digest)) { "GitHub не предоставил данные для проверки APK movieQ." }
         val body = if (release.isNull("body")) "" else release.optString("body")
-        return Asset(version, url, size, digest.substringAfter(':').lowercase(), formatNotes(body, brief = true), formatNotes(body, brief = false))
+        return Asset(version, url, size, digest.substringAfter(':').lowercase(), formatNotes(body))
     }
 
-    private fun formatNotes(body: String, brief: Boolean): String {
+    private fun formatNotes(body: String): String {
         val lines = body.lineSequence().map(String::trim).filter { line ->
-            line.isNotEmpty() && (!brief || !line.startsWith('#')) && !line.startsWith("**Full Changelog**:", ignoreCase = true)
+            line.isNotEmpty() && !line.startsWith("**Full Changelog**:", ignoreCase = true)
         }.map { line ->
             val text = line.trimStart('#').trimStart().replaceFirst(notesListMarker, "")
                 .replace(notesLink, "$1")
                 .replace("**", "").replace("`", "").trim()
             if (notesListMarker.containsMatchIn(line) && text.isNotEmpty()) "• $text" else text
         }.filter(String::isNotEmpty)
-        if (!brief) return lines.joinToString("\n")
-        val preview = lines.take(4).toList()
-        val summary = preview.take(3).joinToString("\n")
-        if (summary.length > NOTES_LIMIT) return summary.take(NOTES_LIMIT - 1).trimEnd() + "…"
-        return if (preview.size > 3) "$summary…" else summary
+        return lines.joinToString("\n")
     }
 
     suspend fun download(context: Context, asset: Asset): File {
@@ -130,7 +125,9 @@ internal object MovieQRelease {
 
     private fun parseVersion(version: String): List<Int>? {
         val match = versionPattern.matchEntire(version) ?: return null
-        return match.groupValues.drop(1).map { it.toIntOrNull() ?: return null }
+        val numbers = (1..3).map { match.groupValues[it].toIntOrNull() ?: return null }
+        val suffix = match.groupValues[4].singleOrNull()
+        return numbers + (suffix?.let { it - 'a' + 1 } ?: 0)
     }
 
     private fun compareVersions(left: List<Int>, right: List<Int>): Int =

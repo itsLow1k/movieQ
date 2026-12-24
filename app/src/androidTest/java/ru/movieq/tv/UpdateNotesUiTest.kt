@@ -18,7 +18,7 @@ class UpdateNotesUiTest {
 
     @Test fun scrollAndReturnToUpdateOffer() {
         val notes = (1..50).joinToString("\n") { "Изменение $it" }
-        val asset = MovieQRelease.Asset("9.0.0", "https://example.com/".toHttpUrl(), 1L, "", "Кратко", notes)
+        val asset = MovieQRelease.Asset("9.0.0", "https://example.com/".toHttpUrl(), 1L, "", notes)
         compose.runOnIdle {
             val getter = MainActivity::class.java.getDeclaredMethod("getAppUpdate").apply { isAccessible = true }
             (getter.invoke(compose.activity) as AppUpdateSettings).showUpdate(asset)
@@ -28,12 +28,14 @@ class UpdateNotesUiTest {
             compose.waitForIdle()
         }
         val button = compose.onNodeWithText("Что изменилось")
+        compose.onNodeWithText("Изменение 1", substring = true).assertDoesNotExist()
         button.assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         val scroll = compose.onNodeWithText(notes).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertTrue(scroll.value() > 0f)
         press(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithText("Изменение 1", substring = true).assertDoesNotExist()
         button.assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_CENTER)
         press(KeyEvent.KEYCODE_DPAD_CENTER)

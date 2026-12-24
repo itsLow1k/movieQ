@@ -18,6 +18,16 @@ class MovieQReleaseTest {
         assertNull(MovieQRelease.selectAsset(release, "2.0.0"))
     }
 
+    @Test fun ordersLetterFixesAfterTheirBaseAndBeforeTheNextPatch() {
+        assertEquals("1.2.2a", MovieQRelease.selectAsset(release("1.2.2a"), "1.2.2")?.version)
+        assertNull(MovieQRelease.selectAsset(release("1.2.2"), "1.2.2a"))
+        assertNull(MovieQRelease.selectAsset(release("1.2.2a"), "1.2.2a-debug"))
+        assertNull(MovieQRelease.selectAsset(release("1.2.2a"), "1.2.2", "1.2.2a"))
+        assertTrue(MovieQRelease.isNewerThanDeclined("1.2.2b", "1.2.2a"))
+        assertEquals("1.2.3", MovieQRelease.selectAsset(release("1.2.3"), "1.2.2a")?.version)
+        assertThrows(IllegalStateException::class.java) { MovieQRelease.selectAsset(release("1.2.3rc"), "1.2.2a") }
+    }
+
     @Test fun requiresTheOfficialApkAndItsDigestForANewVersion() {
         val release = release("1.1.0")
         val apk = release.getJSONArray("assets").getJSONObject(0)
@@ -37,26 +47,24 @@ class MovieQReleaseTest {
         assertEquals("1.10.0", MovieQRelease.selectAsset(release("1.10.0"), "1.0.0")?.version)
     }
 
-    @Test fun extractsBriefReadableNotesFromReleaseBody() {
+    @Test fun extractsReadableNotesFromReleaseBody() {
         val release = release("1.1.0").put("body", """
             ## Что нового
             - **Новые фильтры** для поиска
             - Исправлена [ошибка](https://example.com/issue)
             **Full Changelog**: https://example.com/compare
         """.trimIndent())
-        assertEquals("• Новые фильтры для поиска\n• Исправлена ошибка",
-            MovieQRelease.selectAsset(release, "1.0.0")?.notes)
-        assertEquals("", MovieQRelease.selectAsset(release.put("body", JSONObject.NULL), "1.0.0")?.notes)
-        val longNotes = MovieQRelease.selectAsset(release.put("body", "Изменения ".repeat(100)), "1.0.0")?.notes.orEmpty()
-        assertTrue(longNotes.length <= 320 && longNotes.endsWith("…"))
+        assertEquals("Что нового\n• Новые фильтры для поиска\n• Исправлена ошибка",
+            MovieQRelease.selectAsset(release, "1.0.0")?.fullNotes)
+        val longLine = "Изменения ".repeat(100).trimEnd()
+        assertEquals(longLine, MovieQRelease.selectAsset(release.put("body", longLine), "1.0.0")?.fullNotes)
     }
 
-    @Test fun fullNotesKeepHeadingsAndChangesBeyondPreview() {
+    @Test fun fullNotesKeepHeadingsAndAllChanges() {
         val changes = (1..40).map { "Изменение $it" }
         val body = "## Новое\n" + changes.joinToString("\n") { "- **$it**" }
         val asset = requireNotNull(MovieQRelease.selectAsset(release("1.1.0").put("body", body), "1.0.0"))
         assertEquals("Новое\n" + changes.joinToString("\n") { "• $it" }, asset.fullNotes)
-        assertEquals("• Изменение 1\n• Изменение 2\n• Изменение 3…", asset.notes)
         assertEquals("", MovieQRelease.selectAsset(release("1.1.0").put("body", JSONObject.NULL), "1.0.0")?.fullNotes)
     }
 

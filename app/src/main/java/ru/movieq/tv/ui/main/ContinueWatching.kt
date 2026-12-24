@@ -40,7 +40,7 @@ internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compa
     val timeLabel = if (ratio == null) position else "$position / ${playbackTime(viewing.duration)}"
 
     Row(
-        Modifier.fillMaxWidth().testTag("continue-watching").tvPanelFrame()
+        Modifier.fillMaxWidth().testTag("continue-watching").revealHomeRow().tvPanelFrame()
             .background(Brush.horizontalGradient(listOf(TvScreenColors.panelTop, TvScreenColors.background.copy(alpha = .80f))))
             .height(if (compact) 108.dp else 144.dp)
             .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = if (compact) 10.dp else 14.dp),
