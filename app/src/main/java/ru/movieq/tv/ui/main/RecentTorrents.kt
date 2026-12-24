@@ -18,7 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -28,7 +28,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import ru.movieq.tv.data.TorrentHistoryStore
 import ru.movieq.tv.data.poster.PosterLoader
 import ru.movieq.tv.domain.model.TorrentItem
@@ -41,13 +40,13 @@ import ru.movieq.tv.ui.theme.TvScreenColors
 internal fun RecentTorrents(
     items: List<TorrentItem>,
     posterLoader: PosterLoader,
-    shelfFocusRequester: FocusRequester,
+    focus: HomeFocus,
+    upTarget: FocusRequester,
     onOpen: (TorrentItem) -> Unit
 ) {
     val previewItems = remember(items) { items.take(10) }
     val listState = rememberLazyListState()
     val firstCard = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
     val settings by posterLoader.settings.collectAsState()
     var shelfFocused by remember { mutableStateOf(false) }
     LaunchedEffect(previewItems.firstOrNull()?.let { TorrentHistoryStore.itemKey(it) }) {
@@ -57,35 +56,28 @@ internal fun RecentTorrents(
         if (restore && shelfFocused && previewItems.isNotEmpty()) firstCard.requestFocus()
     }
     Column(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        modifier = Modifier.fillMaxWidth().revealHomeRow().padding(bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         HomeLabel("Недавно открытые", 22, TvScreenColors.text, weight = FontWeight.SemiBold)
         LazyRow(
             modifier = Modifier.fillMaxWidth().testTag("main-recent-list")
-                .focusRequester(shelfFocusRequester)
+                .focusRequester(focus.recentShelfFocusRequester)
                 .onFocusChanged { shelfFocused = it.hasFocus }
-                .focusProperties {
-                    onEnter = {
-                        if (listState.firstVisibleItemIndex == 0) {
-                            firstCard.requestFocus()
-                        } else {
-                            // LazyRow may have disposed the first card. Compose it before requesting focus.
-                            cancelFocusChange()
-                            scope.launch {
-                                listState.scrollToItem(0)
-                                firstCard.requestFocus()
-                            }
-                        }
-                    }
-                }
                 .focusGroup(),
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             itemsIndexed(previewItems, key = { _, item -> TorrentHistoryStore.itemKey(item) }) { index, item ->
+                val card = remember { FocusRequester() }
+                DisposableEffect(card) {
+                    onDispose { if (focus.lastRecent === card) focus.lastRecent = null }
+                }
                 TvButtonSurface(
                     modifier = Modifier.width(256.dp).height(98.dp)
+                        .focusRequester(card)
+                        .onFocusChanged { if (it.isFocused) focus.lastRecent = card }
+                        .focusProperties { up = upTarget }
                         .then(if (index == 0) Modifier.focusRequester(firstCard) else Modifier),
                     idleSurface = TvScreenColors.panel,
                     padding = PaddingValues(start = if (settings.isEnabled) 4.dp else 16.dp, end = 14.dp),

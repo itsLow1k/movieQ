@@ -101,9 +101,10 @@ internal class HomeSearch(
     fun SearchForm(search: SearchUiState, recoveryAvailable: Boolean, compact: Boolean, afterHistory: FocusRequester?) {
         val searchEnabled = !search.inProgress && voiceState == VoiceSearchController.State.IDLE
         val downTarget = when {
-            searchEnabled && search.history.isNotEmpty() -> focus.firstHistoryItemFocusRequester
+            searchEnabled && search.history.isNotEmpty() -> focus.historyTarget(search.history.size, true)
             else -> afterHistory
         }
+        val buttonDown = if (searchEnabled && search.history.isNotEmpty()) focus.historyMoreFocusRequester else downTarget
         LaunchedEffect(pendingVoiceFocus, voiceState, search.inProgress, searchEnabled) {
             val target = pendingVoiceFocus ?: return@LaunchedEffect
             if (voiceState != VoiceSearchController.State.IDLE || search.inProgress) return@LaunchedEffect
@@ -128,11 +129,12 @@ internal class HomeSearch(
             )
             VoiceSearchButton(
                 Modifier.size(52.dp).focusRequester(focus.voiceButtonFocusRequester)
+                    .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.voiceButtonFocusRequester }
                     .focusProperties {
                         left = if (voiceActive) focus.sourceSelectorFocusRequester else focus.searchInputFocusRequester
                         if (searchEnabled) right = focus.searchButtonFocusRequester
                         up = focus.settingsButtonFocusRequester
-                        downTarget?.let { down = it }
+                        buttonDown?.let { down = it }
                     },
                 enabled = !search.inProgress
             ) {
@@ -142,10 +144,12 @@ internal class HomeSearch(
             HomeButton(
                 if (search.inProgress) "Поиск…" else "Искать",
                 Modifier.width(if (compact) 104.dp else 144.dp).height(54.dp).focusRequester(focus.searchButtonFocusRequester)
+                    .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.searchButtonFocusRequester }
                     .focusProperties {
+                        right = FocusRequester.Cancel
                         left = focus.voiceButtonFocusRequester
                         up = if (recoveryAvailable) focus.serverAppFocusRequester else focus.settingsButtonFocusRequester
-                        downTarget?.let { down = it }
+                        buttonDown?.let { down = it }
                     },
                 primary = true,
                 enabled = searchEnabled,
@@ -221,8 +225,11 @@ internal class HomeSearch(
                 keyboardActions = KeyboardActions(onSearch = { finishInputAndSearch() }),
                 modifier = modifier
                     .testTag("search-input")
-                    .onFocusChanged { focused = it.isFocused }
-                    .tvField(focused)
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (focused) focus.lastSearch = focus.searchInputFocusRequester
+                    }
+                    .tvField(focused, focusedWidth = 3.dp)
                     .padding(horizontal = 18.dp, vertical = 10.dp)
                     .onPreviewKeyEvent {
                         when {
@@ -253,10 +260,11 @@ internal class HomeSearch(
     }
 
     @Composable
-    fun HistoryPreview(history: List<String>, enabled: Boolean, compact: Boolean, dense: Boolean, afterHistory: FocusRequester?) {
+    fun HistoryPreview(search: SearchUiState, enabled: Boolean, compact: Boolean, dense: Boolean, afterHistory: FocusRequester?) {
+        val history = search.history
         if (history.isEmpty()) return
         val titleAbove = compact && enabled
-        Column(Modifier.fillMaxWidth().testTag("history-preview")
+        Column(Modifier.fillMaxWidth().testTag("history-preview").revealHomeRow(spaceAbove = 76.dp)
             .focusProperties { afterHistory?.let { down = it } }
             .padding(vertical = if (dense) 0.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,9 +280,15 @@ internal class HomeSearch(
                 }
                 if (enabled) {
                     Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        history.take(3).forEachIndexed { index, item ->
+                        history.take(focus.historyItems.size).forEachIndexed { index, item ->
                             HomeButton(item, Modifier.weight(1f, fill = false).height(44.dp)
-                                .then(if (index == 0) Modifier.focusRequester(focus.firstHistoryItemFocusRequester) else Modifier),
+                                .focusRequester(focus.historyItems[index])
+                                .onFocusChanged { if (it.isFocused) focus.lastHistory = focus.historyItems[index] }
+                                .focusProperties {
+                                    left = focus.historyItems.getOrNull(index - 1) ?: FocusRequester.Cancel
+                                    right = focus.historyItems.getOrNull(index + 1)?.takeIf { index + 1 < history.size }
+                                        ?: focus.historyMoreFocusRequester
+                                },
                                 outlined = true) {
                                 if (authState.value.ruTrackerSearchAvailable) {
                                     setSearchQuery(item)
@@ -284,7 +298,14 @@ internal class HomeSearch(
                         }
                     }
                 }
-                HomeButton("Все запросы", Modifier.height(44.dp).focusRequester(focus.historyMoreFocusRequester),
+                HomeButton("Все запросы", Modifier.height(44.dp).focusRequester(focus.historyMoreFocusRequester)
+                    .onFocusChanged { if (it.isFocused) focus.lastHistory = focus.historyMoreFocusRequester }
+                    .focusProperties {
+                        right = FocusRequester.Cancel
+                        if (enabled && !voiceActive && !search.inProgress) up = focus.searchButtonFocusRequester
+                        left = if (enabled) focus.historyItems[minOf(history.size, focus.historyItems.size) - 1]
+                            else FocusRequester.Cancel
+                    },
                     outlined = true, icon = HomeIcon.LIBRARY) {
                     onUserInteraction()
                     hideKeyboard()

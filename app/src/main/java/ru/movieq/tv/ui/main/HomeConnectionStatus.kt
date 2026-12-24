@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -67,16 +68,18 @@ internal fun HomeConnectionStatus(
         verticalAlignment = Alignment.CenterVertically
     ) {
         HomeSourceSelector(auth.source, sourceExpanded,
-            Modifier.focusRequester(focus.sourceSelectorFocusRequester).focusProperties {
-                up = sourceUpTarget
-                down = sourceDownTarget
-                left = FocusRequester.Cancel
-                right = when {
-                    failed -> focus.serverAppFocusRequester
-                    auth.ruTrackerSiteChecking -> FocusRequester.Cancel
-                    else -> sourceDownTarget
-                }
-            }, onOpenSource, onDismissSource, onSelectSource)
+            Modifier.focusRequester(focus.sourceSelectorFocusRequester)
+                .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.sourceSelectorFocusRequester }
+                .focusProperties {
+                    up = sourceUpTarget
+                    down = sourceDownTarget
+                    left = FocusRequester.Cancel
+                    right = when {
+                        failed -> focus.serverAppFocusRequester
+                        auth.ruTrackerSiteChecking -> FocusRequester.Cancel
+                        else -> sourceDownTarget
+                    }
+                }, onOpenSource, onDismissSource, onSelectSource)
         ConnectionIndicator(siteText, "site-status", when {
             auth.ruTrackerSiteChecking -> null
             hdRezkaNeedsBrowser -> AppColors.TEXT_MUTED
@@ -90,6 +93,7 @@ internal fun HomeConnectionStatus(
             TvButtonSurface(
                 modifier = Modifier.weight(1f, fill = false).height(44.dp).testTag("server-recovery")
                     .focusRequester(focus.serverAppFocusRequester)
+                    .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.serverAppFocusRequester }
                     .focusProperties {
                         up = focus.settingsButtonFocusRequester
                         down = serverDownTarget

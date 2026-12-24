@@ -160,7 +160,7 @@ internal fun HdRezkaShelfRow(
         upTarget?.let { up = it }
         downTarget?.let { down = it }
     }
-    Column(Modifier.fillMaxWidth().testTag("hdrezka-shelf-$filter"),
+    Column(Modifier.fillMaxWidth().testTag("hdrezka-shelf-$filter").revealHomeRow(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HomeLabel(shelf.feature.label, 22, TvScreenColors.text, weight = FontWeight.SemiBold)
         val window = shelf.window

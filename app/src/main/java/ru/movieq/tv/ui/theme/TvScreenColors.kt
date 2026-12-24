@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal object TvScreenColors {
@@ -66,10 +67,10 @@ internal fun Modifier.tvControlSurface(background: Color, outline: Color = TvScr
     return background(background, shape).border(1.dp, outline, shape)
 }
 
-internal fun Modifier.tvField(focused: Boolean): Modifier {
+internal fun Modifier.tvField(focused: Boolean, focusedWidth: Dp = 2.dp): Modifier {
     val shape = RoundedCornerShape(TvLayout.controlRadius.dp)
     return background(TvScreenColors.field, shape)
-        .border(if (focused) 2.dp else 1.dp, if (focused) TvScreenColors.focus else TvScreenColors.divider, shape)
+        .border(if (focused) focusedWidth else 1.dp, if (focused) TvScreenColors.focus else TvScreenColors.divider, shape)
 }
 
 internal fun Modifier.tvRow(focused: Boolean, idleSurface: Color = TvScreenColors.navigation): Modifier =

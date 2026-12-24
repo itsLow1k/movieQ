@@ -99,13 +99,24 @@ class UserExperienceTest {
             })
         }
         compose.onNodeWithText("Открыть в TorrServe").assertIsFocused()
-        compose.onNodeWithText("Искать в другом источнике").performClick()
+        fun press(key: Int) {
+            instrumentation.sendKeyDownUpSync(key)
+            compose.waitForIdle()
+        }
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag("title-more").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.onNodeWithText("Искать в другом источнике").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
         compose.onNode(hasText("Дюна") and !hasAnyAncestor(hasTestTag("title-card"))).assertIsDisplayed()
         compose.onNodeWithTag("related-RuTracker").assertDoesNotExist()
         compose.onNodeWithTag("related-JacRed").assertIsDisplayed()
         val monitor = instrumentation.addMonitor(RelatedSearchActivity::class.java.name, null, true)
         try {
-            compose.onNodeWithTag("related-HDRezka").performClick()
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.onNodeWithTag("related-HDRezka").assertIsFocused()
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitForIdle()
             assertEquals(1, monitor.hits)
             compose.onNode(hasSetTextAction()).assertDoesNotExist()
@@ -113,6 +124,8 @@ class UserExperienceTest {
             instrumentation.removeMonitor(monitor)
         }
         compose.runOnIdle { assertTrue(selected.isEmpty()) }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.onNodeWithTag("title-more").assertIsFocused()
         compose.onNodeWithText("Открыть в TorrServe").performClick()
         compose.runOnIdle { assertEquals(listOf(item), selected) }
     }
@@ -193,32 +206,63 @@ class UserExperienceTest {
         assertEquals(listOf(items.last()), selected)
         card(items.last()).assertIsFocused()
 
-        // Re-enter after scrolling far enough for the first card to be disposed.
+        // Re-entry should not reset a horizontally scrolled row.
         press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithTag("search-input").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        card(items.first()).assertIsFocused().assertIsDisplayed()
+        card(items.last()).assertIsFocused().assertIsDisplayed()
 
-        // The rightmost history button is geometrically closest to a later card.
-        search.value = search.value.copy(history = listOf("Один", "Два", "Три"))
+        val queries = listOf("Один", "Два", "Три")
+        search.value = search.value.copy(history = queries)
         compose.onNodeWithText("Все запросы").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        card(items.first()).assertIsFocused().assertIsDisplayed()
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        card(items[1]).assertIsFocused()
+        card(items.last()).assertIsFocused().assertIsDisplayed()
 
         // Returning from playback refreshes history while a keyed card still owns focus.
         val reordered = listOf(items.last()) + items.dropLast(1)
         search.value = search.value.copy(results = reordered)
         compose.waitForIdle()
         card(reordered.first()).assertIsFocused().assertIsDisplayed()
-
-        for (query in search.value.history) {
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        for (query in queries) {
             compose.onNodeWithText(query).performSemanticsAction(SemanticsActions.RequestFocus) { it() }
             press(KeyEvent.KEYCODE_DPAD_DOWN)
-            card(reordered.first()).assertIsFocused().assertIsDisplayed()
-            press(KeyEvent.KEYCODE_DPAD_RIGHT)
-            card(reordered[1]).assertIsFocused()
+            card(reordered[1]).assertIsFocused().assertIsDisplayed()
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            compose.onNodeWithText(query).assertIsFocused()
         }
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
+        compose.onNodeWithText(queries.first()).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithContentDescription("Голосовой поиск").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Искать").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Все запросы").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Искать").assertIsFocused()
+
+        // Enter from the microphone, then horizontally from a query after visiting the input.
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Все запросы").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Искать").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithTag("search-input").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText(queries.last()).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithText("Все запросы").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithText("Искать").assertIsFocused()
     }
 
     @Test fun sourceFocusAndContinuationFollowTheSearchRowAndLatestPlayableTorrent() {
@@ -406,9 +450,10 @@ class UserExperienceTest {
         val search = MutableStateFlow(SearchUiState(canResumeResults = true))
         var resumed = 0
         var newSearches = 0
+        val server = MutableStateFlow(TorrServerUiState(available = false))
         lateinit var screen: MainScreenView
         compose.runOnUiThread {
-            screen = MainScreenView(compose.activity, auth, search, MutableStateFlow(TorrServerUiState(available = false)), object : MainScreenView.Callback {
+            screen = MainScreenView(compose.activity, auth, search, server, object : MainScreenView.Callback {
                 override fun onSettingsRequested() = Unit
                 override fun onVoiceSearchRequested() = Unit
                 override fun onSearchRequested(query: String?) { newSearches++ }
@@ -432,6 +477,8 @@ class UserExperienceTest {
         compose.onNodeWithTag("search-input").assertIsFocused()
         compose.onNodeWithTag("search-input").performKeyInput { pressKey(Key.DirectionRight); pressKey(Key.DirectionUp) }
         compose.onNodeWithTag("main-settings").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithContentDescription("Голосовой поиск").assertIsFocused()
+            .performKeyInput { pressKey(Key.DirectionLeft) }
         compose.onNodeWithTag("search-input").assertIsFocused()
         auth.value = auth.value.copy(ruTrackerSiteChecking = true)
         compose.waitForIdle()
@@ -443,7 +490,22 @@ class UserExperienceTest {
             repeat(2) { pressKey(Key.DirectionRight) }
             pressKey(Key.DirectionUp)
         }
-        compose.onNodeWithTag("server-recovery").assertIsFocused()
+        val recovery = compose.onNodeWithTag("server-recovery")
+        val settings = compose.onNodeWithTag("main-settings")
+        fun checkRecoveryReturn() {
+            recovery.assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
+            settings.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+            recovery.assertIsFocused().assertIsDisplayed()
+        }
+        checkRecoveryReturn()
+        recovery.performKeyInput { pressKey(Key.DirectionLeft) }
+        compose.onNodeWithTag("search-source-selector").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        checkRecoveryReturn()
+        recovery.performKeyInput { pressKey(Key.DirectionUp) }
+        server.value = TorrServerUiState(available = true)
+        recovery.assertDoesNotExist()
+        settings.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithTag("search-input").assertIsFocused()
         compose.onNodeWithTag("resume-search-results").performClick()
         compose.runOnIdle { assertEquals(1, resumed); assertEquals(0, newSearches) }
         auth.value = AuthUiState()

@@ -14,7 +14,12 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.TextView
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import ru.movieq.tv.ui.main.HomeScrollColumn
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -128,6 +133,39 @@ class HdRezkaModeUiTest {
     }
 
     @get:Rule val rules: RuleChain = RuleChain.outerRule(seed).around(compose)
+
+    @Test fun shortHomeViewportRevealsTheWholeFocusedShelfInBothDirections() {
+        val origin = "https://shelf-scroll.invalid/".toHttpUrl()
+        val client = HdRezkaClient(origin)
+        val posters = HdRezkaPosterLoader()
+        fun shelf(feature: HdRezkaFeature, id: Int) = HdRezkaShelf(feature, client, posters).apply {
+            val title = HdRezkaTitle(origin.resolve("/films/$id-film.html")!!, "Film $id", "", "")
+            window = HdRezkaShelfWindow(HdRezkaCataloguePage(listOf(title), hasNext = false))
+        }
+        val first = shelf(HdRezkaFeature.WATCHING, 1)
+        val second = shelf(HdRezkaFeature.POPULAR, 2)
+        val activity = compose.activity
+        compose.runOnUiThread {
+            activity.setContent {
+                HomeScrollColumn(Modifier.height(180.dp), Arrangement.spacedBy(16.dp)) {
+                    HdRezkaShelfRow(first, true, null, second.focusTarget) { _, _ -> }
+                    HdRezkaShelfRow(second, true, first.focusTarget, null) { _, _ -> }
+                }
+            }
+        }
+        fun checkRow(id: Int, shelf: HdRezkaShelf) {
+            compose.onNode(hasText("Film $id") and hasClickAction()).assertIsFocused()
+            val row = compose.onNodeWithTag("hdrezka-shelf-${shelf.feature.catalogueFilter}").fetchSemanticsNode()
+            assertTrue("Clipped row $id: ${row.boundsInRoot} / ${row.size}", row.boundsInRoot.height >= row.size.height - 1f)
+        }
+        compose.onNode(hasText("Film 1") and hasClickAction()).performSemanticsAction(SemanticsActions.RequestFocus)
+        repeat(2) {
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            checkRow(2, second)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            checkRow(1, first)
+        }
+    }
 
     @Test fun delayedHdRezkaShelfDoesNotMoveTheFocusedRow() {
         val origin = "https://shelf-focus-fixture.invalid/".toHttpUrl()

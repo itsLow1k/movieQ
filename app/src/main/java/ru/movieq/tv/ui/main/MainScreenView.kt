@@ -85,7 +85,7 @@ private val HomeViewportScroll = object : BringIntoViewSpec {}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomeScrollColumn(
+internal fun HomeScrollColumn(
     modifier: Modifier,
     verticalArrangement: Arrangement.Vertical,
     content: @Composable ColumnScope.() -> Unit
@@ -303,7 +303,7 @@ class MainScreenView(
                 val compactFeature = compactSearch || maxHeight < 600.dp
                 val denseHome = featured != null && search.history.isNotEmpty() && maxHeight < 600.dp
                 val emptyHome = search.history.isEmpty() && search.results.isEmpty() && shelves.isEmpty()
-                val recentTarget = focus.recentShelfFocusRequester.takeIf { search.results.isNotEmpty() }
+                val recentTarget = (focus.lastRecent ?: focus.recentShelfFocusRequester).takeIf { search.results.isNotEmpty() }
                 val afterHistory = shelves.firstNotNullOfOrNull { it.focusTarget } ?: recentTarget
                 val shortScreen = maxHeight < 400.dp
                 HomeBackdrop(Modifier.fillMaxWidth().height(if (emptyHome) maxHeight else maxHeight * .66f))
@@ -322,7 +322,16 @@ class MainScreenView(
                     })) {
                     val searchEntry = if (searchTarget === focus.settingsButtonFocusRequester)
                         focus.sourceSelectorFocusRequester else searchTarget
-                    Header(compact, narrowHeader, if (featured != null) focus.continueWatchingFocusRequester else searchEntry,
+                    val lastSearch = focus.lastSearch?.takeUnless {
+                        it == focus.serverAppFocusRequester && !recoveryAvailable
+                    }
+                    val headerReturn = when {
+                        lastSearch == focus.sourceSelectorFocusRequester || lastSearch == focus.serverAppFocusRequester -> lastSearch
+                        searchReady && homeSearch.voiceActive -> focus.voiceButtonFocusRequester
+                        searchReady && !search.inProgress -> lastSearch
+                        else -> null
+                    }
+                    Header(compact, narrowHeader, headerReturn ?: if (featured != null) focus.continueWatchingFocusRequester else searchEntry,
                         search.canResumeResults)
                     Spacer(Modifier.height(headerGap))
                     HomeScrollColumn(
@@ -332,9 +341,10 @@ class MainScreenView(
                         if (featured != null) {
                             ContinueWatching(
                                 featured, posterLoader, compactFeature,
-                                Modifier.focusRequester(focus.continueWatchingFocusRequester).onFocusChanged {
+                                Modifier.revealHomeRow().focusRequester(focus.continueWatchingFocusRequester).onFocusChanged {
                                     feedFocused = it.hasFocus
                                     if (it.hasFocus) {
+                                        focus.lastSearch = null
                                         selectedKey = TorrentHistoryStore.libraryKey(featured.item)
                                         previousIndex = current
                                     }
@@ -368,20 +378,25 @@ class MainScreenView(
                         if (search.history.isNotEmpty() || search.results.isNotEmpty() || shelves.isNotEmpty()) {
                             Column(Modifier.fillMaxWidth().testTag("home-activity"),
                                 verticalArrangement = Arrangement.spacedBy(if (denseHome) 12.dp else 16.dp)) {
-                                homeSearch.HistoryPreview(search.history, searchReady, compact, denseHome, afterHistory)
+                                // Let spatial focus search choose the nearest card on first entry.
+                                val shelfFocus = shelves.map { shelf ->
+                                    if (shelf.window != null) shelf.lastFocusedCard ?: FocusRequester.Default
+                                    else shelf.focusTarget
+                                }
+                                val fromHistory = shelfFocus.firstOrNull { it != null } ?: focus.lastRecent
+                                val aboveShelves = when {
+                                    search.history.isNotEmpty() -> focus.historyTarget(search.history.size, searchReady)
+                                    searchReady && !search.inProgress -> lastSearch ?: focus.searchInputFocusRequester
+                                    else -> focus.sourceSelectorFocusRequester
+                                }
+                                homeSearch.HistoryPreview(search, searchReady, compact, denseHome, fromHistory)
                                 if (shelves.isNotEmpty()) {
                                     val artwork by posterLoader.settings.collectAsState()
-                                    val aboveShelves = when {
-                                        search.history.isNotEmpty() -> focus.historyMoreFocusRequester
-                                        searchReady && !search.inProgress -> focus.searchButtonFocusRequester
-                                        else -> focus.sourceSelectorFocusRequester
-                                    }
-                                    val shelfFocus = shelves.map { it.focusTarget }
                                     shelves.forEachIndexed { index, shelf ->
                                         key(shelf) {
                                             HdRezkaShelfRow(shelf, artwork.isEnabled,
                                                 shelfFocus.take(index).lastOrNull { it != null } ?: aboveShelves,
-                                                shelfFocus.drop(index + 1).firstOrNull { it != null } ?: recentTarget
+                                                shelfFocus.drop(index + 1).firstOrNull { it != null } ?: focus.lastRecent
                                             ) { title, cardFocus ->
                                                 onUserInteraction()
                                                 hideKeyboard()
@@ -393,7 +408,8 @@ class MainScreenView(
                                     }
                                 }
                                 if (search.results.isNotEmpty()) {
-                                    RecentTorrents(search.results, posterLoader, focus.recentShelfFocusRequester,
+                                    RecentTorrents(search.results, posterLoader, focus,
+                                        shelfFocus.lastOrNull { it != null } ?: aboveShelves,
                                         callback::onTorrentSelected)
                                 }
                             }
@@ -493,7 +509,7 @@ class MainScreenView(
         showTitle: Boolean,
         afterHistory: FocusRequester?
     ) {
-        Column(Modifier.fillMaxWidth().testTag("search-panel")) {
+        Column(Modifier.fillMaxWidth().testTag("search-panel").revealHomeRow()) {
             if (showTitle) {
                 HomeLabel("Что посмотрим?", if (compact) 36 else 48, TvScreenColors.text,
                     weight = FontWeight.Bold, maxLines = 1)
