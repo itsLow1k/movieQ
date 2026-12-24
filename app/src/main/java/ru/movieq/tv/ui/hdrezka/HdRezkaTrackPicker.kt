@@ -59,7 +59,7 @@ internal fun HdRezkaTrackPicker(
             option.requestFocus()
         }
     }
-    TitleCardPanel("Параметры просмотра", close, Modifier.testTag("hdrezka-track-picker")) {
+    TitleCardPanel("Озвучка и качество", close, Modifier.testTag("hdrezka-track-picker")) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TrackControl("Озвучка", Modifier.weight(1f).focusRequester(audioTab)
                 .focusProperties { right = qualityTab }.testTag("hdrezka-tab-audio"),

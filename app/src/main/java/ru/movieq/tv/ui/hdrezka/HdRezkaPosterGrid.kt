@@ -104,7 +104,7 @@ private fun HdRezkaPosterTile(
                 val image = bitmap
                 if (image != null) {
                     Image(image.asImageBitmap(), contentDescription = null,
-                        modifier = Modifier.fillMaxSize().testTag("hdrezka-poster-image"), contentScale = ContentScale.Inside)
+                        modifier = Modifier.fillMaxSize().testTag("hdrezka-poster-image"), contentScale = ContentScale.Crop)
                 } else {
                     TvPosterPlaceholder(Modifier.size(80.dp, 88.dp).testTag("hdrezka-poster-placeholder"))
                 }

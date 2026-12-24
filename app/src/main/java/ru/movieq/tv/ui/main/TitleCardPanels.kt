@@ -43,7 +43,8 @@ internal fun TitleCardHeading(
     modifier: Modifier = Modifier,
     originalName: String = name,
     descriptionLines: Int = if (compact) 1 else 3,
-    bounded: Boolean = false
+    bounded: Boolean = false,
+    facts: String = ""
 ) {
     var titleOverflow by remember(name) { mutableStateOf(false) }
     var descriptionOverflow by remember(description) { mutableStateOf(false) }
@@ -55,6 +56,9 @@ internal fun TitleCardHeading(
             TvScreenLabel(name, if (compact) 24 else 34, TvScreenColors.text,
                 weight = FontWeight.SemiBold, maxLines = 2,
                 onTextLayout = { titleOverflow = it.hasVisualOverflow })
+            if (facts.isNotBlank()) {
+                TvScreenLabel(facts, 15, TvScreenColors.secondaryText, maxLines = if (compact) 1 else 2)
+            }
             if (description.isNotBlank()) {
                 TvScreenLabel(description, if (compact) 16 else 18, TvScreenColors.secondaryText,
                     maxLines = descriptionLines, onTextLayout = { descriptionOverflow = it.hasVisualOverflow })

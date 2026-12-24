@@ -265,6 +265,7 @@ class HdRezkaModeUiTest {
                 }
                 "/films/23-movie.html" -> """<h1 class="b-post__title">Карточка фильма</h1>
                     <meta property="og:image" content="/art.png">
+                    <span itemprop="genre">Приключения</span>
                     <div class="b-post__description_text">$synopsis</div>
                     <script>sof.tv.initCDNMoviesEvents(23, 4, {});</script>"""
                 "/ajax/get_cdn_series/" -> """{"success":true,"url":"[720p]https://discovery-fixture.invalid/video.m3u8"}"""
@@ -328,9 +329,10 @@ class HdRezkaModeUiTest {
             play.performSemanticsAction(SemanticsActions.RequestFocus)
             play.assertIsFocused()
             compose.waitUntil(5_000) { compose.onNodeWithTag("torrent-poster-image").isDisplayed() }
+            compose.onNodeWithText("Приключения").assertIsDisplayed()
             captureTitleCard("hdrezka-film")
             compose.onNodeWithTag("hdrezka-track-picker").assertDoesNotExist()
-            val parameters = compose.onNodeWithTag("hdrezka-parameters")
+            val parameters = compose.onNodeWithTag("hdrezka-parameters").assertTextEquals("Озвучка и качество")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             parameters.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -997,7 +999,9 @@ class HdRezkaModeUiTest {
             HdRezkaTitle("https://fixture.example/films/1-film.html".toHttpUrl(), "Фильм один", "1999", "Фильм"),
             HdRezkaTitle("https://fixture.example/series/2-series.html".toHttpUrl(), "Сериал два", "2024", "Сериал")
         )
-        val bitmap = Bitmap.createBitmap(32, 48, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.GREEN)
+        }
         val artwork = mutableStateOf(true)
         val requests = java.util.concurrent.atomic.AtomicInteger()
         var selected: HdRezkaTitle? = null
@@ -1014,7 +1018,22 @@ class HdRezkaModeUiTest {
                 }
             }
         }
-        compose.onNodeWithTag("hdrezka-poster-image", useUnmergedTree = true).assertIsDisplayed()
+        val image = compose.onNodeWithTag("hdrezka-poster-image", useUnmergedTree = true).assertIsDisplayed()
+        val bounds = image.fetchSemanticsNode().boundsInWindow
+        // Wait for the TV window transition, then check both ends of the portrait frame.
+        compose.waitUntil(5_000) {
+            val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+            try {
+                listOf(0.08f, 0.92f).all { fraction ->
+                    val y = (bounds.top + bounds.height * fraction).toInt()
+                    val pixel = screenshot.getPixel(bounds.center.x.toInt(), y)
+                    android.graphics.Color.green(pixel) > 180 && android.graphics.Color.red(pixel) < 60 &&
+                        android.graphics.Color.blue(pixel) < 60
+                }
+            } finally {
+                screenshot.recycle()
+            }
+        }
         compose.onNodeWithTag("hdrezka-poster-placeholder", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("Фильм один").assertIsFocused()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -1109,6 +1128,7 @@ class HdRezkaModeUiTest {
             back.performSemanticsAction(SemanticsActions.RequestFocus)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             waitForChoiceFocus("Серия 1")
+            compose.onNodeWithText("Сезонов: 2 · Серий: 3").assertIsDisplayed()
             captureTitleCard("hdrezka-series")
 
             val more = compose.onNodeWithTag("title-more")
@@ -1137,7 +1157,7 @@ class HdRezkaModeUiTest {
             waitForChoiceFocus("Серия 3")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             val play = compose.onNodeWithTag("hdrezka-play")
-            val parameters = compose.onNodeWithTag("hdrezka-parameters")
+            val parameters = compose.onNodeWithTag("hdrezka-parameters").assertTextEquals("Озвучка и качество")
             assertTrue(studioRequested.await(5, TimeUnit.SECONDS))
             play.assertIsNotEnabled()
             clickRemote(parameters)

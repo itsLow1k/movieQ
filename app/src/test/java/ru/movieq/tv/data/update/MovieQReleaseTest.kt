@@ -51,6 +51,15 @@ class MovieQReleaseTest {
         assertTrue(longNotes.length <= 320 && longNotes.endsWith("…"))
     }
 
+    @Test fun fullNotesKeepHeadingsAndChangesBeyondPreview() {
+        val changes = (1..40).map { "Изменение $it" }
+        val body = "## Новое\n" + changes.joinToString("\n") { "- **$it**" }
+        val asset = requireNotNull(MovieQRelease.selectAsset(release("1.1.0").put("body", body), "1.0.0"))
+        assertEquals("Новое\n" + changes.joinToString("\n") { "• $it" }, asset.fullNotes)
+        assertEquals("• Изменение 1\n• Изменение 2\n• Изменение 3…", asset.notes)
+        assertEquals("", MovieQRelease.selectAsset(release("1.1.0").put("body", JSONObject.NULL), "1.0.0")?.fullNotes)
+    }
+
     @Test fun rejectsPrereleases() {
         val release = release("2.0.0").put("prerelease", true)
         assertThrows(IllegalStateException::class.java) { MovieQRelease.selectAsset(release, "1.0.0") }

@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -591,6 +592,11 @@ internal class HdRezkaActivity : ComponentActivity() {
             val horizontal = maxWidth * .05f
             val vertical = maxHeight * .05f
             val episodesWidth = maxWidth * if (compact) .31f else .34f
+            val posterWidth = when {
+                compact -> 82.dp
+                isSeries -> 144.dp
+                else -> minOf(maxWidth * .23f, maxHeight * .42f)
+            }
             val gap = if (compact) 8.dp else 14.dp
             val knownType = title.type.ifBlank {
                 when (title.url.pathSegments.firstOrNull()) {
@@ -603,6 +609,12 @@ internal class HdRezkaActivity : ComponentActivity() {
             }
             val metadata = listOf("HDRezka", knownType, title.metadata).filter(String::isNotBlank).distinct()
                 .joinToString(" · ")
+            val episodes = setup?.episodes.orEmpty()
+            val episodeInfo = remember(episodes) {
+                if (episodes.isEmpty()) "" else "Сезонов: ${episodes.distinctBy { it.season }.size} · Серий: ${episodes.size}"
+            }
+            val facts = listOf(title.genres.takeUnless { it in title.metadata }.orEmpty(), episodeInfo)
+                .filter(String::isNotBlank).joinToString(" · ")
             Column(Modifier.fillMaxSize().padding(horizontal = horizontal, vertical = vertical),
                 verticalArrangement = Arrangement.spacedBy(gap)) {
                 TitleButton("Назад", Modifier.focusRequester(back).focusProperties {
@@ -621,13 +633,12 @@ internal class HdRezkaActivity : ComponentActivity() {
                 }.testTag("hdrezka-setup-back"), onClick = ::goBack)
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     if (artwork.isEnabled) {
-                        val width = if (compact) 82.dp else 144.dp
-                        TitleArtwork(poster, Modifier.size(width, width * 1.5f))
+                        TitleArtwork(poster, Modifier.size(posterWidth, posterWidth * 1.5f), contentScale = ContentScale.Crop)
                     }
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
                         TitleCardHeading(title.title, metadata, setup?.details?.description.orEmpty(), compact,
-                            Modifier.weight(1f, fill = false).height(if (compact) 134.dp else 192.dp).fillMaxWidth(),
-                            descriptionLines = if (compact) 1 else if (isSeries) 2 else 3, bounded = true)
+                            Modifier.weight(1f, fill = false).fillMaxWidth(),
+                            descriptionLines = Int.MAX_VALUE, bounded = true, facts = facts)
                         Column(Modifier.widthIn(max = 370.dp).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
                             Row(Modifier.fillMaxWidth().height(46.dp),
@@ -669,7 +680,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                                     }
                                 }) { setup?.let { play(it) } }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TitleButton("Параметры", Modifier.weight(1f).focusRequester(parameters)
+                                TitleButton("Озвучка и качество", Modifier.weight(1f).focusRequester(parameters)
                                     .focusProperties {
                                         right = more
                                         if (canPlay) up = play

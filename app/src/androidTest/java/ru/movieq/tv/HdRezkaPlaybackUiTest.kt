@@ -642,7 +642,7 @@ class HdRezkaPlaybackUiTest {
                 var translation by remember { mutableStateOf(translations.first()) }
                 Row {
                     HdRezkaPlayButton(true, Modifier) { playbackStarted = true }
-                    ru.movieq.tv.ui.main.TitleButton("Параметры") { open = true }
+                    ru.movieq.tv.ui.main.TitleButton("Озвучка и качество") { open = true }
                 }
                 if (open) HdRezkaTrackPicker(translations, translation, qualities, quality,
                     busy = false, notice = null, onTranslation = { translation = it },
@@ -651,7 +651,7 @@ class HdRezkaPlaybackUiTest {
         }
 
         val remote = InstrumentationRegistry.getInstrumentation()
-        val parameters = compose.onNodeWithText("Параметры")
+        val parameters = compose.onNodeWithText("Озвучка и качество").assertHasClickAction()
         parameters.performSemanticsAction(SemanticsActions.RequestFocus)
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         val list = compose.onNodeWithTag("hdrezka-track-list")

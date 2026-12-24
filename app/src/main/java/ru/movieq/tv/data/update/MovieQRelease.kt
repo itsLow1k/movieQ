@@ -34,7 +34,7 @@ internal object MovieQRelease {
         .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
-    data class Asset(val version: String, val url: HttpUrl, val size: Long, val sha256: String, val notes: String)
+    data class Asset(val version: String, val url: HttpUrl, val size: Long, val sha256: String, val notes: String, val fullNotes: String)
 
     suspend fun check(declinedVersion: String? = null): Asset? {
         val request = Request.Builder()
@@ -74,22 +74,24 @@ internal object MovieQRelease {
         val digest = apk.optString("digest")
         check(url != null && url.toString() == expectedUrl && size in 1..APK_LIMIT &&
             digestPattern.matches(digest)) { "GitHub не предоставил данные для проверки APK movieQ." }
-        val notes = if (release.isNull("body")) "" else summarizeNotes(release.optString("body"))
-        return Asset(version, url, size, digest.substringAfter(':').lowercase(), notes)
+        val body = if (release.isNull("body")) "" else release.optString("body")
+        return Asset(version, url, size, digest.substringAfter(':').lowercase(), formatNotes(body, brief = true), formatNotes(body, brief = false))
     }
 
-    private fun summarizeNotes(body: String): String {
+    private fun formatNotes(body: String, brief: Boolean): String {
         val lines = body.lineSequence().map(String::trim).filter { line ->
-            line.isNotEmpty() && !line.startsWith('#') && !line.startsWith("**Full Changelog**:", ignoreCase = true)
+            line.isNotEmpty() && (!brief || !line.startsWith('#')) && !line.startsWith("**Full Changelog**:", ignoreCase = true)
         }.map { line ->
-            val text = line.replaceFirst(notesListMarker, "")
+            val text = line.trimStart('#').trimStart().replaceFirst(notesListMarker, "")
                 .replace(notesLink, "$1")
                 .replace("**", "").replace("`", "").trim()
             if (notesListMarker.containsMatchIn(line) && text.isNotEmpty()) "• $text" else text
-        }.filter(String::isNotEmpty).take(4).toList()
-        val summary = lines.take(3).joinToString("\n")
+        }.filter(String::isNotEmpty)
+        if (!brief) return lines.joinToString("\n")
+        val preview = lines.take(4).toList()
+        val summary = preview.take(3).joinToString("\n")
         if (summary.length > NOTES_LIMIT) return summary.take(NOTES_LIMIT - 1).trimEnd() + "…"
-        return if (lines.size > 3) "$summary…" else summary
+        return if (preview.size > 3) "$summary…" else summary
     }
 
     suspend fun download(context: Context, asset: Asset): File {

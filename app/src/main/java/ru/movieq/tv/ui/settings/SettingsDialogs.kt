@@ -36,6 +36,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -64,7 +65,7 @@ import ru.movieq.tv.ui.theme.tvDialogPanel
 internal data class Choice(val label: String, val value: String)
 internal data class ChoiceRequest(val title: String, val description: String, val selected: String,
     val choices: List<Choice>, val showCancel: Boolean = true, val descriptionMaxLines: Int = 3,
-    val onCancel: () -> Unit = {}, val select: (String) -> Unit)
+    val onCancel: () -> Unit = {}, val scrollDescription: Boolean = false, val select: (String) -> Unit)
 internal data class EditorRequest(val title: String, val description: String, val initial: String,
     val password: Boolean = false, val number: Boolean = false,
     val validate: (String) -> String? = { null }, val save: (String) -> Unit)
@@ -82,8 +83,24 @@ internal fun SettingsChoiceDialog(request: ChoiceRequest, onDismiss: () -> Unit)
             .tvDialogPanel().padding(TvLayout.panelPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TvScreenLabel(request.title, 26, TvScreenColors.text, weight = FontWeight.SemiBold)
-            if (request.description.isNotBlank()) SettingsText(request.description, maxLines = request.descriptionMaxLines)
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            val optionsModifier = if (request.scrollDescription) {
+                val scroll = rememberScrollState()
+                val step = with(LocalDensity.current) { 64.dp.toPx() }
+                SettingsText(request.description, Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll),
+                    maxLines = Int.MAX_VALUE)
+                if (scroll.maxValue > 0) SettingsText("↑↓ — прокрутить")
+                Modifier.onPreviewKeyEvent {
+                    if (it.key != Key.DirectionUp && it.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                    if (it.type == KeyEventType.KeyDown) {
+                        scroll.dispatchRawDelta(if (it.key == Key.DirectionDown) step else -step)
+                    }
+                    true
+                }
+            } else {
+                if (request.description.isNotBlank()) SettingsText(request.description, maxLines = request.descriptionMaxLines)
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+            }
+            Column(optionsModifier,
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 request.choices.forEach { option ->
                     val selected = option.value == request.selected

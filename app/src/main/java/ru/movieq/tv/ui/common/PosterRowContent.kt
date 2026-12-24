@@ -77,12 +77,12 @@ internal fun TorrentPoster(item: TorrentItem, loader: PosterLoader, settings: Po
 }
 
 @Composable
-internal fun TitleArtwork(image: Bitmap?, modifier: Modifier) {
+internal fun TitleArtwork(image: Bitmap?, modifier: Modifier, contentScale: ContentScale = ContentScale.Inside) {
     Box(modifier.clip(RoundedCornerShape(TvLayout.imageRadius.dp))
         .background(TvScreenColors.field).testTag("torrent-poster")) {
         if (image != null) {
             Image(image.asImageBitmap(), null, Modifier.fillMaxSize().testTag("torrent-poster-image"),
-                contentScale = ContentScale.Inside)
+                contentScale = contentScale)
         } else {
             Canvas(Modifier.fillMaxSize()) {
                 val unit = size.minDimension / 24

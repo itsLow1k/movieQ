@@ -67,24 +67,34 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         else showUpdate(asset)
     }
 
-    private fun showUpdate(asset: MovieQRelease.Asset) {
+    internal fun showUpdate(asset: MovieQRelease.Asset, returning: Boolean = false) {
         val title = "Доступна версия ${asset.version}"
         val notes = asset.notes.ifBlank { "Описание изменений отсутствует." }
-        if (activity.packageName != MovieQRelease.PACKAGE) {
-            showMessage(title, "Обновление с GitHub доступно для обычной сборки movieQ.\n\n$notes", descriptionMaxLines = 8)
-            return
+        val canDownload = activity.packageName == MovieQRelease.PACKAGE
+        val message = if (canDownload) "Установлена версия ${BuildConfig.VERSION_NAME}."
+            else "Обновление с GitHub доступно для обычной сборки movieQ."
+        val choices = buildList {
+            if (canDownload) add(Choice("Скачать", "download"))
+            if (asset.fullNotes.isNotBlank()) add(Choice("Что изменилось", "notes"))
+            if (canDownload) add(Choice("Пропустить эту версию", "skip"))
+            else add(Choice("Закрыть", "close"))
         }
         val decline = {
-            if (MovieQRelease.isNewerThanDeclined(asset.version, preferences.getString(DECLINED_VERSION, null))) {
+            if (canDownload && MovieQRelease.isNewerThanDeclined(asset.version, preferences.getString(DECLINED_VERSION, null))) {
                 preferences.edit { putString(DECLINED_VERSION, asset.version) }
             }
         }
         dialog = ChoiceRequest(
-            title, "Установлена версия ${BuildConfig.VERSION_NAME}.\n\n$notes", "download",
-            listOf(Choice("Скачать", "download"), Choice("Пропустить эту версию", "skip")),
+            title, "$message\n\n$notes", if (returning) "notes" else choices.first().value, choices,
             showCancel = false, descriptionMaxLines = 8, onCancel = decline
         ) { choice ->
             when (choice) {
+                "notes" -> {
+                    val back = { showUpdate(asset, returning = true) }
+                    dialog = ChoiceRequest("Что изменилось в версии ${asset.version}", asset.fullNotes,
+                        "back", listOf(Choice("Назад", "back")), showCancel = false,
+                        scrollDescription = true, onCancel = back) { back() }
+                }
                 "skip" -> decline()
                 "download" -> runTask("Скачиваем movieQ…", "Не удалось скачать обновление") {
                     val apk = MovieQRelease.download(activity, asset)
