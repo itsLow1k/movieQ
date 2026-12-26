@@ -29,6 +29,22 @@ internal class RutorUnknownPage : IOException("Rutor: зеркало верну�
 
 internal data class RutorSearchResult(val items: List<TorrentItem>, val partial: Boolean = false)
 
+internal data class RutorResponse<T>(val value: T, val fallbackHost: String?)
+
+internal suspend fun <T> withRutorFallback(
+    origin: String,
+    saved: List<String>,
+    request: suspend (RutorClient) -> T
+): RutorResponse<T> = withTimeoutOrNull(15_000L) {
+    try {
+        RutorResponse(request(RutorClient(origin)), null)
+    } catch (error: java.net.SocketException) {
+        if (origin !in RutorSite.mirrors || !error.message.orEmpty().contains("reset", ignoreCase = true)) throw error
+        val alternate = RutorSite.mirrors.firstOrNull { it != origin && it in saved } ?: throw error
+        RutorResponse(request(RutorClient(alternate)), RutorSite.origin(alternate)!!.host)
+    }
+} ?: throw IOException("Rutor: истекло время запроса.")
+
 internal class RutorClient(input: String, httpClient: OkHttpClient? = null) {
     private val mirror = requireNotNull(RutorSite.origin(input))
     private val calls = ExternalNetwork.calls(httpClient) {

@@ -89,7 +89,7 @@ internal class SettingsRows(
             addAll(listOf("history", "queries", "clear", "clearNow", "recent", "files"))
         }
         SettingsSection.CURSOR -> listOf("cursorStep", "cursorAcceleration", "cursorSpeed", "cursorDelay", "cursorReset")
-        SettingsSection.ADVANCED -> listOf("appUpdate", "logs")
+        SettingsSection.ADVANCED -> listOf("appUpdate", "terms", "logs")
         SettingsSection.NETWORK -> listOf("proxyMode", "proxyAddress", "proxyAuth")
     }
 

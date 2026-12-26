@@ -1520,62 +1520,84 @@ class HdRezkaModeUiTest {
         assertFalse(SearchSourcePreferences(context).hideHdRezkaPremiumTranslations)
     }
 
-    @Test fun useTheSharedDomainManagerAndOpenTheNativeCatalogue() = withCleanHdRezkaCredentials {
-        val selector = compose.onNodeWithTag("search-source-selector")
-        selector.performClick()
-        compose.onNodeWithTag("search-source-HD_REZKA").assertIsSelected().performClick()
-        selector.assertTextEquals("Источник поиска: HDRezka")
-        val checkedStatus = hasTestTag("site-status") and
-            (hasText("Поиск доступен") or hasText("Недоступен") or hasText("Нужен вход") or hasText("Нужна проверка"))
-        compose.waitUntil(50_000) { compose.onAllNodes(checkedStatus).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("site-status-dot").assertExists()
-        compose.onNodeWithTag("main-settings").performClick()
-        val domainRow = compose.onNode(hasText("Домены HDRezka") and hasClickAction())
-        domainRow.performScrollTo().performClick()
-
-        val requested = "https://hdrezkavktest.org/"
-        compose.onNodeWithTag("hdrezka-domain:$requested").performScrollTo().performClick()
-        domainRow.performClick()
-        compose.onNodeWithText("Добавить домен").performClick()
-        compose.onNodeWithTag("hdrezka-domain-address").performTextReplacement("mirror.example")
-        compose.onNodeWithText("Сохранить и выбрать").performClick()
-        val custom = "https://mirror.example/"
-        compose.waitUntil(5_000) { SearchSourcePreferences(context).hdRezkaOrigin == custom }
-        compose.onNodeWithText("Авторизация на HDRezka").performClick()
-        compose.onNode(hasText(custom) and hasAnyAncestor(hasTestTag("source-editor-window"))).assertIsDisplayed()
-        compose.onNodeWithTag("hdrezka-login-browser").performClick()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithTag("source-website-close").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithTag("source-website-close").performClick()
-        compose.onNode(hasText("Готово") and hasClickAction()).performClick()
-        compose.waitUntil(50_000) { compose.onAllNodes(checkedStatus).fetchSemanticsNodes().isNotEmpty() }
-        assertEquals(custom, SearchSourcePreferences(context).hdRezkaOrigin)
-        compose.onNodeWithTag("search-input").assertExists()
-        compose.onNodeWithTag("main-settings").performClick()
-        domainRow.performClick()
-        compose.onNodeWithTag("hdrezka-domain:$requested").performScrollTo().performClick()
-        domainRow.assertTextContains(requested)
-        domainRow.performClick()
-        compose.onNodeWithTag("hdrezka-domain:$custom").performScrollTo().performClick()
-        compose.onNode(hasText("Готово") and hasClickAction()).performClick()
-
-        val search = compose.onNodeWithTag("search-input")
-        compose.waitUntil(20_000) { compose.onAllNodesWithTag("search-input").fetchSemanticsNodes().isNotEmpty() }
-        val monitor = instrumentation.addMonitor(HdRezkaActivity::class.java.name, null, false)
+    private fun withAvailableSearchMirror(block: () -> Unit) {
+        val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
+        val previous = clientField.get(ExternalNetwork)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = if (request.url.encodedPath == "/search/") {
+                """<div class="b-content__inline_item"><div class="b-content__inline_item-link">
+                    <a href="/films/12-film.html">Матрица</a></div></div>"""
+            } else "<title>HDRezka</title>"
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("Fixture").body(body.toResponseBody()).build()
+        }.build()
         try {
-            search.performSemanticsAction(SemanticsActions.RequestFocus)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            search.performTextReplacement("Фильм & сериал")
-            search.performImeAction()
-            val catalogue = instrumentation.waitForMonitorWithTimeout(monitor, 10_000)
-            assertTrue(catalogue is HdRezkaActivity)
-            assertEquals("Фильм & сериал", catalogue.intent.getStringExtra(HdRezkaActivity.EXTRA_QUERY))
-            compose.onNodeWithTag("hdrezka-catalog").assertIsDisplayed()
-            compose.onNodeWithText("Фильм & сериал").assertIsDisplayed()
-            instrumentation.runOnMainSync { catalogue.finish() }
+            clientField.set(ExternalNetwork, client)
+            block()
         } finally {
-            instrumentation.removeMonitor(monitor)
+            clientField.set(ExternalNetwork, previous)
+        }
+    }
+
+    @Test fun useTheSharedDomainManagerAndOpenTheNativeCatalogue() = withCleanHdRezkaCredentials {
+        withAvailableSearchMirror {
+            val selector = compose.onNodeWithTag("search-source-selector")
+            selector.performClick()
+            compose.onNodeWithTag("search-source-HD_REZKA").assertIsSelected().performClick()
+            selector.assertTextEquals("Источник поиска: HDRezka")
+            val checkedStatus = hasTestTag("site-status") and
+                (hasText("Поиск доступен") or hasText("Недоступен") or hasText("Нужен вход") or hasText("Нужна проверка"))
+            compose.waitUntil(50_000) { compose.onAllNodes(checkedStatus).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("site-status-dot").assertExists()
+            compose.onNodeWithTag("main-settings").performClick()
+            val domainRow = compose.onNode(hasText("Домены HDRezka") and hasClickAction())
+            domainRow.performScrollTo().performClick()
+
+            val requested = "https://hdrezkavktest.org/"
+            compose.onNodeWithTag("hdrezka-domain:$requested").performScrollTo().performClick()
+            domainRow.performClick()
+            compose.onNodeWithText("Добавить домен").performClick()
+            compose.onNodeWithTag("hdrezka-domain-address").performTextReplacement("mirror.example")
+            compose.onNodeWithText("Сохранить и выбрать").performClick()
+            val custom = "https://mirror.example/"
+            compose.waitUntil(5_000) { SearchSourcePreferences(context).hdRezkaOrigin == custom }
+            compose.onNodeWithText("Авторизация на HDRezka").performClick()
+            compose.onNode(hasText(custom) and hasAnyAncestor(hasTestTag("source-editor-window"))).assertIsDisplayed()
+            compose.onNodeWithTag("hdrezka-login-browser").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("source-website-close").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("source-website-close").performClick()
+            compose.onNode(hasText("Готово") and hasClickAction()).performClick()
+            compose.waitUntil(50_000) { compose.onAllNodes(checkedStatus).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(custom, SearchSourcePreferences(context).hdRezkaOrigin)
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("search-input").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("main-settings").performClick()
+            domainRow.performClick()
+            compose.onNodeWithTag("hdrezka-domain:$requested").performScrollTo().performClick()
+            domainRow.assertTextContains(requested)
+            domainRow.performClick()
+            compose.onNodeWithTag("hdrezka-domain:$custom").performScrollTo().performClick()
+            compose.onNode(hasText("Готово") and hasClickAction()).performClick()
+
+            val search = compose.onNodeWithTag("search-input")
+            compose.waitUntil(20_000) { compose.onAllNodesWithTag("search-input").fetchSemanticsNodes().isNotEmpty() }
+            val monitor = instrumentation.addMonitor(HdRezkaActivity::class.java.name, null, false)
+            try {
+                search.performSemanticsAction(SemanticsActions.RequestFocus)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                search.performTextReplacement("Фильм & сериал")
+                search.performImeAction()
+                val catalogue = instrumentation.waitForMonitorWithTimeout(monitor, 10_000)
+                assertTrue(catalogue is HdRezkaActivity)
+                assertEquals("Фильм & сериал", catalogue.intent.getStringExtra(HdRezkaActivity.EXTRA_QUERY))
+                compose.onNodeWithTag("hdrezka-catalog").assertIsDisplayed()
+                compose.onNodeWithText("Фильм & сериал").assertIsDisplayed()
+                instrumentation.runOnMainSync { catalogue.finish() }
+            } finally {
+                instrumentation.removeMonitor(monitor)
+            }
         }
     }
 }

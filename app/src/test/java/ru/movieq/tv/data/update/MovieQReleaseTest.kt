@@ -1,5 +1,6 @@
 package ru.movieq.tv.data.update
 
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -74,6 +75,30 @@ class MovieQReleaseTest {
         val asset = requireNotNull(MovieQRelease.selectAsset(release("1.1.0").put("body", body), "1.0.0"))
         assertEquals("Новое\n" + changes.joinToString("\n") { "• $it" }, asset.fullNotes)
         assertEquals("", MovieQRelease.selectAsset(release("1.1.0").put("body", JSONObject.NULL), "1.0.0")?.fullNotes)
+    }
+
+    @Test fun combinesStableReleasesAcrossPagesWithoutChangingTheApk() = runBlocking {
+        val latest = requireNotNull(MovieQRelease.selectAsset(release("1.10.0").put("body", "- Поиск"), "1.2.3-debug"))
+        val first = JSONArray().put(release("1.2.3")).put(release("1.2.3a").put("body", "Вход"))
+            .put(release("1.8.0").put("draft", true)).put(release("1.9.0").put("prerelease", true))
+            .put(release("1.11.0")).put(release("1.10.0")).put(release("1.0.0"))
+        while (first.length() < 100) first.put(JSONObject().put("tag_name", "invalid"))
+        val result = MovieQRelease.withReleaseHistory(latest, "1.2.3-debug") { page ->
+            when (page) {
+                1 -> first
+                2 -> JSONArray().put(release("1.2.3a")).put(JSONObject().put("tag_name", "v1.2.4").put("body", "**Пульт**"))
+                else -> error("Unexpected page")
+            }
+        }
+        assertEquals(latest.copy(fullNotes = "Версия 1.10.0\n• Поиск\n\nВерсия 1.2.4\nПульт\n\nВерсия 1.2.3a\nВход"), result)
+    }
+
+    @Test fun missingHistoryDoesNotBlockTheUpdate() = runBlocking {
+        val latest = requireNotNull(MovieQRelease.selectAsset(release("1.2.5").put("body", "Поиск"), "1.2.4"))
+        assertEquals(latest, MovieQRelease.withReleaseHistory(latest, "1.2.4") { JSONArray() })
+        val fallback = MovieQRelease.withReleaseHistory(latest, "1.2.2") { throw java.io.IOException() }
+        assertTrue(fallback.fullNotes.contains("Не удалось загрузить"))
+        assertTrue(fallback.fullNotes.endsWith("Версия 1.2.5\nПоиск"))
     }
 
     @Test fun rejectsPrereleases() {

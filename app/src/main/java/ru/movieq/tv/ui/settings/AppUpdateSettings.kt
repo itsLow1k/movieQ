@@ -90,7 +90,7 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             when (choice) {
                 "notes" -> {
                     val back = { showUpdate(asset, returning = true) }
-                    dialog = ChoiceRequest("Что изменилось в версии ${asset.version}", asset.fullNotes,
+                    dialog = ChoiceRequest("Что изменилось", asset.fullNotes,
                         "back", listOf(Choice("Назад", "back")), showCancel = false,
                         scrollDescription = true, onCancel = back) { back() }
                 }

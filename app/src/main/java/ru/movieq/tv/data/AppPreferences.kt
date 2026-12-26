@@ -175,6 +175,7 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
 
     suspend fun clearSearchHistoryAsync() = library.clearSearchHistory()
 
+    internal val rutorOrigins: List<String> get() = searchSources.rutorOrigins
     internal val rutorOrigin: String get() = searchSources.rutorOrigin
     internal fun observeRutorOrigin(onChange: () -> Unit): () -> Unit = searchSources.observeRutorOrigin(onChange)
 

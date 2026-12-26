@@ -4,8 +4,11 @@ import android.content.Context
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -15,6 +18,8 @@ import okio.HashingSource
 import okio.buffer
 import okio.sink
 import okio.source
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import ru.movieq.tv.BuildConfig
 import ru.movieq.tv.data.network.readCancellable
@@ -35,19 +40,74 @@ internal object MovieQRelease {
 
     data class Asset(val version: String, val url: HttpUrl, val size: Long, val sha256: String, val fullNotes: String)
 
-    suspend fun check(declinedVersion: String? = null): Asset? {
-        val request = Request.Builder()
-            .url("https://api.github.com/repos/$REPOSITORY/releases/latest")
-            .header("Accept", "application/vnd.github+json")
-            .build()
+    private const val RELEASES_URL = "https://api.github.com/repos/$REPOSITORY/releases"
+
+    private suspend fun githubJson(url: String, limit: Int): String {
+        val request = Request.Builder().url(url).header("Accept", "application/vnd.github+json").build()
         return http.newCall(request).readCancellable { response ->
             requireSuccess(response.code)
-            val payload = response.body.readLimitedBytes(512 * 1024) {
+            response.body.readLimitedBytes(limit) {
                 IllegalStateException("Ответ GitHub слишком большой.")
-            }
-            selectAsset(JSONObject(payload.toString(Charsets.UTF_8)), BuildConfig.VERSION_NAME, declinedVersion)
+            }.toString(Charsets.UTF_8)
         }
     }
+
+    suspend fun check(declinedVersion: String? = null): Asset? {
+        val latest = JSONObject(githubJson("$RELEASES_URL/latest", 512 * 1024))
+        val asset = selectAsset(latest, BuildConfig.VERSION_NAME, declinedVersion) ?: return null
+        return withReleaseHistory(asset, BuildConfig.VERSION_NAME) { page ->
+            JSONArray(githubJson("$RELEASES_URL?per_page=100&page=$page", 4 * 1024 * 1024))
+        }
+    }
+
+    internal suspend fun withReleaseHistory(
+        latest: Asset,
+        installedVersion: String,
+        loadPage: suspend (Int) -> JSONArray
+    ): Asset {
+        val installed = requireNotNull(parseVersion(installedVersion.substringBefore('-')))
+        val target = requireNotNull(parseVersion(latest.version))
+        val notes = mutableMapOf(latest.version to latest.fullNotes)
+        // Keep the verified update available even when GitHub cannot return the history.
+        val complete = try {
+            withTimeoutOrNull(8_000L) {
+                var page = 1
+                do {
+                    val releases = loadPage(page++)
+                    for (index in 0 until releases.length()) {
+                        val release = releases.optJSONObject(index) ?: continue
+                        if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+                        val tag = release.optString("tag_name")
+                        if (!tag.startsWith("v")) continue
+                        val version = tag.drop(1)
+                        val parsed = parseVersion(version) ?: continue
+                        if (compareVersions(parsed, installed) <= 0 || compareVersions(parsed, target) >= 0) continue
+                        if (version !in notes) notes[version] = releaseNotes(release)
+                    }
+                } while (releases.length() == 100)
+                true
+            } ?: false
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: IOException) {
+            false
+        } catch (_: JSONException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (complete && notes.size == 1) return latest
+        val versions = notes.keys.sortedWith { a, b -> compareVersions(parseVersion(b)!!, parseVersion(a)!!) }
+        val sections = versions.joinToString("\n\n") { version ->
+            val changes = notes.getValue(version).ifBlank { "Описание выпуска отсутствует." }
+            "Версия $version\n$changes"
+        }
+        val warning = if (complete) "" else "Не удалось загрузить всю историю выпусков.\n\n"
+        return latest.copy(fullNotes = warning + sections)
+    }
+
+    private fun releaseNotes(release: JSONObject): String =
+        if (release.isNull("body")) "" else formatNotes(release.optString("body"))
 
     internal fun selectAsset(release: JSONObject, installedVersion: String, declinedVersion: String? = null): Asset? {
         val tag = release.optString("tag_name")
@@ -73,8 +133,7 @@ internal object MovieQRelease {
         val digest = apk.optString("digest")
         check(url != null && url.toString() == expectedUrl && size in 1..APK_LIMIT &&
             digestPattern.matches(digest)) { "GitHub не предоставил данные для проверки APK movieQ." }
-        val body = if (release.isNull("body")) "" else release.optString("body")
-        return Asset(version, url, size, digest.substringAfter(':').lowercase(), formatNotes(body))
+        return Asset(version, url, size, digest.substringAfter(':').lowercase(), releaseNotes(release))
     }
 
     private fun formatNotes(body: String): String {

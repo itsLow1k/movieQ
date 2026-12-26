@@ -15,9 +15,73 @@ import ru.movieq.tv.ui.state.SearchUiState
 import ru.movieq.tv.ui.state.TorrServerUiState
 
 class VoiceSearchFocusTest {
-    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
 
-    @Test fun completedVoiceInputRestoresFocusAfterButtonsAreReenabled() {
+    @Test fun headerAndSearchFollowRemoteArrows() {
+        val screen = installScreen()
+        compose.runOnIdle { screen.focusSearchInput() }
+        val input = compose.onNodeWithTag("search-input")
+        val source = compose.onNodeWithTag("search-source-selector")
+        val library = compose.onNodeWithTag("main-library")
+        val settings = compose.onNodeWithTag("main-settings")
+        val help = compose.onNodeWithTag("main-help")
+
+        input.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_UP)
+        source.assertIsFocused().assertIsDisplayed()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        source.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_UP)
+        settings.assertIsFocused().assertIsDisplayed()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        library.assertIsFocused().assertIsDisplayed()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        library.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        settings.assertIsFocused().assertIsDisplayed()
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        help.assertIsFocused().assertIsDisplayed()
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        help.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        settings.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        library.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        source.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        input.assertIsFocused().assertIsDisplayed()
+    }
+
+    @Test fun dpadSearchRowRoundTrip() {
+        val screen = installScreen()
+        compose.runOnIdle {
+            screen.setSearchQuery("Кино")
+            screen.focusSearchButton()
+        }
+        val search = compose.onNodeWithText("Искать")
+        val voice = compose.onNodeWithContentDescription("Голосовой поиск")
+        val input = compose.onNodeWithTag("search-input")
+
+        search.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        search.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        voice.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        input.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        voice.assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        search.assertIsFocused()
+    }
+
+    private fun press(keyCode: Int) {
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(keyCode)
+        compose.waitForIdle()
+    }
+
+    private fun installScreen(): MainScreenView {
         lateinit var screen: MainScreenView
         compose.runOnUiThread {
             screen = MainScreenView(compose.activity,
@@ -34,6 +98,11 @@ class VoiceSearchFocusTest {
             compose.activity.setContentView(screen.build())
         }
         compose.waitForIdle()
+        return screen
+    }
+
+    @Test fun completedVoiceInputRestoresFocusAfterButtonsAreReenabled() {
+        val screen = installScreen()
         repeat(3) {
             compose.runOnUiThread { screen.focusVoiceButton() }
             assertMicFocusAndHighlight()

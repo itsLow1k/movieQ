@@ -30,6 +30,7 @@ import ru.movieq.tv.data.source.hdrezka.HdRezkaBrowserSession
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
 import ru.movieq.tv.data.source.jacred.JacRedClient
 import ru.movieq.tv.data.source.rutor.RutorClient
+import ru.movieq.tv.data.source.rutor.withRutorFallback
 import ru.movieq.tv.data.source.rutracker.RuTrackerAvailabilityPolicy
 import ru.movieq.tv.data.source.rutracker.RuTrackerDomainStatus
 import ru.movieq.tv.data.source.rutracker.RuTrackerDomainStatus.Kind
@@ -142,7 +143,7 @@ internal class ConnectionChecks(
             val checked = when (source) {
                 SourceSearchMode.HTML -> checkDomains() ?: return@launch
                 SourceSearchMode.JACRED -> checkJacRedServers()
-                SourceSearchMode.RUTOR -> probeRutor(rutorOrigin).also {
+                SourceSearchMode.RUTOR -> probeRutor(rutorOrigin, allowFallback = true).also {
                     if (rutorOrigin != preferences.rutorOrigin) return@launch
                 }
                 SourceSearchMode.HD_REZKA -> if (hdRezkaLoginPage == null) checkHdRezkaDomains()
@@ -318,9 +319,14 @@ internal class ConnectionChecks(
         AvailabilityResult(false, error.message ?: "Ошибка соединения с API")
     }
 
-    suspend fun probeRutor(address: String): AvailabilityResult = try {
-        RutorClient(address).checkAvailability()
-        AvailabilityResult(true, null)
+    suspend fun probeRutor(address: String, allowFallback: Boolean = false): AvailabilityResult = try {
+        if (allowFallback) {
+            val response = withRutorFallback(address, preferences.rutorOrigins) { it.checkAvailability() }
+            AvailabilityResult(true, response.fallbackHost?.let { "Поиск через $it" })
+        } else {
+            RutorClient(address).checkAvailability()
+            AvailabilityResult(true, null)
+        }
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {

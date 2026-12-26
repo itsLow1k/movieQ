@@ -11,7 +11,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.WebChromeClient
+import ru.movieq.tv.ui.ChallengeChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -325,7 +325,11 @@ class SearchChallengeWebViewController(
     private fun configureWebView(userAgent: String?) {
         val view = webView ?: return
         val settings: WebSettings = view.settings
-        view.webChromeClient = object : WebChromeClient() {
+        view.webChromeClient = object : ChallengeChromeClient() {
+            override fun onChallengeBlocked() {
+                if (webView === view) reportMainFrameError(view, BLOCKED)
+            }
+
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 if (newProgress == 100) notifyPageChanged(view)
             }

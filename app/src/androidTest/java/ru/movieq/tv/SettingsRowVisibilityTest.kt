@@ -2,6 +2,7 @@ package ru.movieq.tv
 
 import android.view.KeyEvent
 import android.graphics.Bitmap
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -23,6 +24,41 @@ class SettingsRowVisibilityTest {
     private val compose = createAndroidComposeRule<MainActivity>()
     @get:Rule val rules: org.junit.rules.RuleChain = org.junit.rules.RuleChain.outerRule(HtmlModeRule()).around(compose)
 
+    private fun openSettings() {
+        compose.runOnUiThread { compose.activity.onSettingsRequested() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Источник поиска").assertIsFocused()
+    }
+
+    @Test fun arrowsKeepTheSectionAndSelectedRowAcrossBothColumns() {
+        openSettings()
+        val sections = listOf("Источник поиска", "Курсор", "TorrServer", "Поиск и история", "Сеть", "Дополнительно")
+        for ((index, title) in sections.withIndex()) {
+            val tab = compose.onNodeWithText(title)
+            tab.assertIsFocused().assertIsDisplayed()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            assertWholeRowVisible()
+            val first = compose.onNode(isFocused()).fetchSemanticsNode().id
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertWholeRowVisible()
+            val second = compose.onNode(isFocused()).fetchSemanticsNode().id
+            assertTrue("Down stayed on the first row in $title", first != second)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            tab.assertIsFocused()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            assertEquals(title, second, compose.onNode(isFocused()).fetchSemanticsNode().id)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            assertEquals(title, first, compose.onNode(isFocused()).fetchSemanticsNode().id)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            tab.assertIsFocused()
+            if (index < sections.lastIndex) press(KeyEvent.KEYCODE_DPAD_DOWN)
+        }
+        for (title in sections.asReversed().drop(1)) {
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            compose.onNodeWithText(title).assertIsFocused().assertIsDisplayed()
+        }
+    }
+
     private fun press(key: Int, settle: Boolean = true) {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(key)
         if (settle) compose.waitForIdle()
@@ -37,21 +73,28 @@ class SettingsRowVisibilityTest {
     }
 
     @Test fun appUpdateRowIsReachableWithTheRemote() {
-        compose.runOnUiThread { compose.activity.onSettingsRequested() }
+        openSettings()
         repeat(5) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         compose.onNodeWithText("Дополнительно").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         val update = compose.onNodeWithText("Проверить обновления на GitHub")
+        val about = compose.onNodeWithText("О приложении")
+        val logs = compose.onNodeWithText("Где найти журналы ошибок")
         update.assertIsDisplayed().assertIsFocused().assertHasClickAction()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithText("Где найти журналы ошибок").assertIsFocused()
+        about.assertIsDisplayed().assertIsFocused().assertHasClickAction()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        logs.assertIsDisplayed().assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        logs.assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        about.assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
         update.assertIsFocused()
     }
 
     @Test fun siteLoginFollowsDomainAndTheCheckIsInTheDomainList() {
-        compose.runOnUiThread { compose.activity.onSettingsRequested() }
-        compose.waitForIdle()
+        openSettings()
         val domain = compose.onNodeWithText("Домен RuTracker")
         val login = compose.onNodeWithText("Авторизация на RuTracker")
         compose.onNodeWithText("Проверить доступ к RuTracker").assertDoesNotExist()
@@ -78,7 +121,7 @@ class SettingsRowVisibilityTest {
         }
         try {
             runBlocking { preferences.saveRuTrackerCredentialsAsync("fixture-user", "fixture-password") }
-            compose.runOnUiThread { compose.activity.onSettingsRequested() }
+            openSettings()
             press(KeyEvent.KEYCODE_DPAD_RIGHT)
             press(KeyEvent.KEYCODE_DPAD_DOWN)
             val entry = compose.onNodeWithText("Авторизация на RuTracker")
@@ -111,8 +154,7 @@ class SettingsRowVisibilityTest {
     }
 
     @Test fun torrServerHasNoConnectionCheckAndFocusReturnsToTheServerApp() {
-        compose.runOnUiThread { compose.activity.onSettingsRequested() }
-        compose.waitForIdle()
+        openSettings()
         repeat(2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         compose.onNodeWithText("TorrServer").assertIsFocused()
         compose.onNodeWithText("Адрес сервера").assertExists()
@@ -138,18 +180,58 @@ class SettingsRowVisibilityTest {
         compose.onNodeWithText("TorrServer").assertIsFocused()
     }
 
+    private fun walkRows(section: Int) {
+        // Derive the expected route from the rendered controls, independently of rowOrder.
+        val rows = compose.onAllNodes(
+            hasAnyAncestor(hasTestTag("settings-content")) and hasClickAction() and isEnabled()
+        ).fetchSemanticsNodes().sortedBy { it.positionInRoot.y }
+        assertTrue("No enabled rows in section $section", rows.isNotEmpty())
+        fun checkRow(expected: androidx.compose.ui.semantics.SemanticsNode) {
+            val label = expected.config.getOrNull(SemanticsProperties.Text)
+            assertEquals("Section $section, expected $label", expected.id, compose.onNode(isFocused()).fetchSemanticsNode().id)
+            assertWholeRowVisible()
+        }
+        checkRow(rows.first())
+        for (row in rows.drop(1)) {
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            checkRow(row)
+        }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        checkRow(rows.last())
+        for (row in rows.asReversed().drop(1)) {
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            checkRow(row)
+        }
+        repeat(rows.size - 1) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+    }
+
+    @Test fun jacRedRows() = checkSourceRows("JacRed", 1)
+    @Test fun hdRezkaRows() = checkSourceRows("HDRezka", 2)
+    @Test fun rutorRows() = checkSourceRows("Rutor", 3)
+
+    private fun checkSourceRows(source: String, steps: Int) {
+        openSettings()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.onNodeWithTag("settings-source-picker").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNode(hasText("RuTracker") and hasAnyAncestor(isDialog())).assertIsFocused()
+        repeat(steps) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.onNode(hasText(source) and hasAnyAncestor(isDialog())).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithTag("settings-source-picker").assertTextContains(source)
+        walkRows(0)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        repeat(if (source == "HDRezka") 1 else 2) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        compose.onNodeWithText("Поиск и история").assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        walkRows(3)
+    }
+
     @Test fun dpadRevealsCompleteRowsAcrossSettingsSections() {
-        compose.runOnUiThread { compose.activity.onSettingsRequested() }
-        compose.waitForIdle()
-        // Each section's first card, subsequent cards, and bottom rows; disabled rows
-        // may be skipped, so extra Down presses intentionally remain at the bottom.
+        openSettings()
         for (section in 0..5) {
             press(KeyEvent.KEYCODE_DPAD_RIGHT)
-            assertWholeRowVisible()
-            repeat(9) {
-                press(KeyEvent.KEYCODE_DPAD_DOWN)
-                assertWholeRowVisible()
-            }
+            walkRows(section)
             val lastRow = when (section) {
                 0 -> "Как открывать новые торренты"
                 1 -> "Сбросить настройки курсора"
@@ -186,7 +268,7 @@ class SettingsRowVisibilityTest {
                     ExternalNetwork.save(context, NetworkSettings(proxyAddress = "proxy.example:8080")).await()
                 }
             }
-            compose.runOnUiThread { compose.activity.onSettingsRequested() }
+            openSettings()
             compose.onNodeWithText("Сеть").performScrollTo().performClick()
             compose.onNodeWithText("Режим DNS").assertDoesNotExist()
             val auth = compose.onNodeWithText("Авторизация HTTP-прокси")

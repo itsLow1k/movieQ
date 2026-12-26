@@ -17,7 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebChromeClient
+import ru.movieq.tv.ui.ChallengeChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -78,6 +78,7 @@ class AuthWebViewController(
     private val inspectionGuard = WebDocumentProbeGuard()
     private var loginProbeJob: Job? = null
     private var statusText: TextView? = null
+    private var blockedGeneration: Long? = null
     private var controlPanel: View? = null
     private var returnToPanelHint: TextView? = null
     private val panelFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
@@ -124,7 +125,17 @@ class AuthWebViewController(
         sessionRepository.configureCookieManagerForWebView(view)
         view.isFocusable = true
         view.isFocusableInTouchMode = true
-        view.webChromeClient = object : WebChromeClient() {
+        view.webChromeClient = object : ChallengeChromeClient() {
+            override fun onChallengeBlocked() {
+                if (webView !== view) return
+                blockedGeneration = pageGeneration
+                progressBar?.visibility = View.GONE
+                statusText?.text = ChallengeChromeClient.BLOCKED
+                view.visibility = View.INVISIBLE
+                doneButton?.isEnabled = false
+                backButton?.requestFocus()
+            }
+
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 if (webView !== view) return
                 progressBar?.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
@@ -135,6 +146,11 @@ class AuthWebViewController(
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 if (webView !== view) return
                 pageGeneration++
+                if (blockedGeneration != null) {
+                    blockedGeneration = null
+                    view.visibility = View.VISIBLE
+                    doneButton?.isEnabled = true
+                }
                 pageLoading = true
                 inspectionGuard.invalidate()
                 Log.d(TAG, "onPageStarted document=$pageGeneration")
@@ -190,7 +206,7 @@ class AuthWebViewController(
                 if (webView !== view) return
                 Log.d(TAG, "onPageCommitVisible document=$pageGeneration")
                 if (challengeSite == null) checkLoginState(view)
-                else statusText?.text = challengeInstructions(challengeSite)
+                else if (blockedGeneration != pageGeneration) statusText?.text = challengeInstructions(challengeSite)
             }
         }
         container.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -346,6 +362,10 @@ class AuthWebViewController(
     private fun buildTvControlPanelParams(): FrameLayout.LayoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { setMargins(UiUtils.dp(activity, 24), 0, UiUtils.dp(activity, 24), UiUtils.dp(activity, 24)) }
 
     private fun checkLoginState(view: WebView, manual: Boolean = false) {
+        if (blockedGeneration == pageGeneration) {
+            if (manual) Toast.makeText(activity, ChallengeChromeClient.BLOCKED, Toast.LENGTH_LONG).show()
+            return
+        }
         if (loginFinished || webView !== view) return
         // Probe the DOM even before onPageFinished: redirects and pending resources can
         // leave that callback behind a page that is already visible and usable.
@@ -360,7 +380,7 @@ class AuthWebViewController(
             val hasCookies = sessionRepository.hasAuthorizedSession(sessionRepository.getCurrentCookies())
             view.evaluateJavascript(RuTrackerPagePolicy.authInspectionScript(hasCookies, sessionRepository.ruTrackerSite)) { value ->
                 if (!inspectionGuard.complete(request) || webView !== view || generation != pageGeneration || loginFinished) return@evaluateJavascript
-                if (url != view.url) return@evaluateJavascript
+                if (url != view.url || blockedGeneration == generation) return@evaluateJavascript
                 val state = runCatching { JSONObject(JSONTokener(value).nextValue() as String) }.getOrNull()
                 if (state == null || state.optString("url") != url) return@evaluateJavascript
                 val problem = state.optString("problem")

@@ -17,6 +17,40 @@ import org.junit.Test
 import ru.movieq.tv.domain.model.TorrentSource
 
 class RutorClientTest {
+    @Test fun retriesResetOnceOnSavedBuiltInMirror() = runBlocking {
+        val hosts = mutableListOf<String>()
+        val response = withRutorFallback("https://rutor.is", RutorSite.mirrors) {
+            val host = it.searchUrl("ubuntu").host
+            hosts.add(host)
+            if (host == "rutor.is") throw java.net.SocketException("Connection reset")
+            host
+        }
+        assertEquals(listOf("rutor.is", "rutor.info"), hosts)
+        assertEquals("rutor.info", response.value)
+        assertEquals("rutor.info", response.fallbackHost)
+    }
+
+    @Test fun respectsDeletedMirrorsCustomOriginsAndOtherFailures() = runBlocking {
+        suspend fun verifySingleAttempt(origin: String, saved: List<String>, failure: IOException) {
+            var attempts = 0
+            val result = runCatching {
+                withRutorFallback(origin, saved) {
+                    attempts++
+                    throw failure
+                }
+            }
+            val actual = requireNotNull(result.exceptionOrNull())
+            assertEquals(failure.javaClass, actual.javaClass)
+            assertEquals(failure.message, actual.message)
+            assertEquals(1, attempts)
+        }
+        val reset = java.net.SocketException("Connection reset")
+        verifySingleAttempt("https://rutor.is", listOf("https://rutor.is"), reset)
+        verifySingleAttempt("https://custom.example", RutorSite.mirrors, reset)
+        verifySingleAttempt("https://rutor.info", RutorSite.mirrors, java.net.SocketException("Broken pipe"))
+        verifySingleAttempt("https://rutor.info", RutorSite.mirrors, RutorUnknownPage())
+    }
+
     @Test fun encodesCyrillicAndReservedCharactersInOneSegment() {
         val query = "Звёзды + & /?#%"
         val url = RutorClient("rutor.info").searchUrl(query)

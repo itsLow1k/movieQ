@@ -3,7 +3,7 @@ package ru.movieq.tv.data
 import ru.movieq.tv.data.settings.SearchSettings
 import ru.movieq.tv.data.settings.SourceSearchMode
 import ru.movieq.tv.data.source.jacred.JacRedClient
-import ru.movieq.tv.data.source.rutor.RutorClient
+import ru.movieq.tv.data.source.rutor.withRutorFallback
 import ru.movieq.tv.domain.model.TorrentItem
 
 internal data class ApiSearchResult(val items: List<TorrentItem>, val warning: String? = null)
@@ -20,8 +20,15 @@ class SearchRepository(private val preferences: AppPreferences) {
                     "Пропущено раздач без поддерживаемой magnet-ссылки — $count"
                 })
             }
-            SourceSearchMode.RUTOR -> RutorClient(origin).search(query, maxPages).let {
-                ApiSearchResult(it.items, "Неполная выдача: не удалось загрузить следующую страницу".takeIf { _ -> it.partial })
+            SourceSearchMode.RUTOR -> withRutorFallback(origin, preferences.rutorOrigins) {
+                it.search(query, maxPages)
+            }.let { response ->
+                val result = response.value
+                val warning = listOfNotNull(
+                    response.fallbackHost?.let { "Поиск через $it" },
+                    "Неполная выдача: не удалось загрузить следующую страницу".takeIf { result.partial }
+                ).joinToString(" · ").ifEmpty { null }
+                ApiSearchResult(result.items, warning)
             }
             SourceSearchMode.HTML -> error("HTML search requires a WebView")
             SourceSearchMode.HD_REZKA -> error("HDRezka opens its own search page")

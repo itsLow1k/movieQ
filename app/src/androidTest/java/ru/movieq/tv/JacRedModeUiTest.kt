@@ -250,6 +250,7 @@ class JacRedModeUiTest {
             search.searchResultsView.showResults("Original", listOf(item), null)
         }
         compose.onNodeWithText(item.title).performClick()
+        compose.onNodeWithTag("title-more").performClick()
         compose.onNodeWithText("Искать в другом источнике").performClick()
         compose.onNodeWithTag("related-JacRed").assertIsFocused()
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -267,7 +268,7 @@ class JacRedModeUiTest {
         compose.onNode(hasText("Other") and hasAnyAncestor(hasTestTag("title-card"))).assertIsDisplayed()
         assertEquals(SourceSearchMode.JACRED, prefs.selectedSource)
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        compose.onNodeWithText(item.title).assertIsFocused()
+        compose.onNode(hasText(item.title) and hasClickAction()).assertIsFocused()
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag("search-input").assertTextContains("Unchanged")
     }
