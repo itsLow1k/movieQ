@@ -72,10 +72,12 @@ class HdRezkaClientTest {
     }
 
     @Test fun descriptionDoesNotRequirePoster() {
-        val page = Jsoup.parse("""<div class="b-post__description_text">Описание</div>
+        val full = "Длинное описание. ".repeat(120) + "Конец."
+        val page = Jsoup.parse("""<meta itemprop="description" content="Анонс">
+            <div class="b-post__description_text">$full</div>
             <script>sof.tv.initCDNMoviesEvents(12, 4, {});</script>""")
         val item = HdRezkaTitle(origin.resolve("/films/fiction/12-film.html")!!, "Фильм", "", "")
-        assertEquals("Описание", HdRezkaParser.details(page, item).description)
+        assertEquals(full, HdRezkaParser.details(page, item).description)
     }
 
     @Test fun loginUsesTheSelectedOriginAndRetainsItsSession() = runBlocking {

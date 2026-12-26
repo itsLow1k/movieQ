@@ -98,7 +98,7 @@ internal fun HomeConnectionStatus(
                         up = focus.settingsButtonFocusRequester
                         down = serverDownTarget
                         left = focus.sourceSelectorFocusRequester
-                        right = FocusRequester.Cancel
+                        right = serverDownTarget
                     },
                 outlined = true,
                 actionLabel = "Открыть TorrServe",

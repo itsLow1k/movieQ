@@ -43,9 +43,8 @@ data class AuthUiState(
             SourceSearchMode.HTML -> ruTrackerLoggedIn && if (ruTrackerChallengeRequired) {
                 RuTrackerPagePolicy.hasSessionCookies(cookies)
             } else ruTrackerSiteAvailable == true && ruTrackerSiteProblem == null
-            SourceSearchMode.JACRED -> ruTrackerSiteAvailable != false
-            SourceSearchMode.HD_REZKA -> !hdRezkaLoginRequired
-            SourceSearchMode.RUTOR -> true
+            SourceSearchMode.JACRED, SourceSearchMode.RUTOR -> ruTrackerSiteAvailable == true
+            SourceSearchMode.HD_REZKA -> ruTrackerSiteAvailable == true && !hdRezkaLoginRequired
         }
 
     val ruTrackerSiteStatus: String

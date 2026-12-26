@@ -69,6 +69,7 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".TermsActivity" android:exported="false" />
         <activity android:name=".RelatedSearchActivity" android:exported="false" />
 
         <activity

@@ -167,7 +167,7 @@ class MainScreenView(
         action()
     }
 
-    fun openHdRezkaLogin(action: () -> Unit) = openSettingsFrom(focus.challengeButtonFocusRequester, action)
+    fun openSourceLogin(action: () -> Unit) = openSettingsFrom(focus.challengeButtonFocusRequester, action)
 
     fun restoreLibraryIfNeeded(): Boolean {
         if (!restoreLibrary) return false
@@ -378,15 +378,12 @@ class MainScreenView(
                             if (featured != null) focus.continueWatchingFocusRequester
                             else if (search.canResumeResults) focus.resumeResultsFocusRequester
                             else focus.settingsButtonFocusRequester,
+                            spaceAbove = if (featured != null) continueWatchingHeight(compactFeature) + homeGap else 0.dp,
                             showTitle = featured == null && (emptyHome || !shortScreen), afterHistory = afterHistory)
                         if (search.history.isNotEmpty() || search.results.isNotEmpty() || shelves.isNotEmpty()) {
                             Column(Modifier.fillMaxWidth().testTag("home-activity"),
                                 verticalArrangement = Arrangement.spacedBy(if (denseHome) 12.dp else 16.dp)) {
-                                // Let spatial focus search choose the nearest card on first entry.
-                                val shelfFocus = shelves.map { shelf ->
-                                    if (shelf.window != null) shelf.lastFocusedCard ?: FocusRequester.Default
-                                    else shelf.focusTarget
-                                }
+                                val shelfFocus = shelves.map { it.focusTarget }
                                 val fromHistory = shelfFocus.firstOrNull { it != null } ?: focus.lastRecent
                                 val aboveShelves = when {
                                     search.history.isNotEmpty() -> focus.historyTarget(search.history.size, searchReady)
@@ -510,10 +507,11 @@ class MainScreenView(
         recoveryAvailable: Boolean,
         compact: Boolean,
         sourceUpTarget: FocusRequester,
+        spaceAbove: androidx.compose.ui.unit.Dp,
         showTitle: Boolean,
         afterHistory: FocusRequester?
     ) {
-        Column(Modifier.fillMaxWidth().testTag("search-panel").revealHomeRow()) {
+        Column(Modifier.fillMaxWidth().testTag("search-panel").revealHomeRow(spaceAbove)) {
             if (showTitle) {
                 HomeLabel("Что посмотрим?", if (compact) 36 else 48, TvScreenColors.text,
                     weight = FontWeight.Bold, maxLines = 1)

@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -126,15 +125,22 @@ internal fun TorrentLibraryDialog(
     val genreButton = remember { FocusRequester() }
     val sortButton = remember { FocusRequester() }
     val close = remember { FocusRequester() }
-    val listFocus = remember { FocusRequester() }
     val detailsFocus = remember { FocusRequester() }
     val activeTab = tabs.getValue(navigation.section)
-    val listUp = if (navigation.genre != ALL_GENRES) genreButton else foldersButton
+    var initialized by remember { mutableStateOf(false) }
+    var focusedTab by remember { mutableStateOf<LibrarySection?>(null) }
+    var lastTab by remember { mutableStateOf(navigation.section) }
+    var listUp by remember(navigation.genre, activeFolder?.id) {
+        mutableStateOf(if (navigation.genre != ALL_GENRES) genreButton else foldersButton)
+    }
+    val sortUp = if (lastTab == LibrarySection.WATCHING) lastTab else LibrarySection.WATCHED
     val selected = filtered.firstOrNull { it.id == navigation.selectedId }
         ?: filtered.getOrNull(navigation.lastIndex.coerceAtMost(filtered.lastIndex))
 
+    val listFocus = requesters.getOrNull(filtered.indexOf(selected)) ?: FocusRequester.Default
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.tvScreen(), verticalArrangement = Arrangement.spacedBy(TvLayout.screenGap)) {
+        Column(Modifier.tvScreen(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             TvScreenHeader("Библиотека", "Закрыть", Modifier.focusRequester(close)
                 .focusProperties { down = activeTab }, onClose = onDismiss)
             Column(Modifier.weight(1f).fillMaxWidth(),
@@ -142,8 +148,22 @@ internal fun TorrentLibraryDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LibrarySection.entries.forEach { section ->
                         val count = entries.count(section::includes)
-                        TvScreenButton("${section.label} ($count)", Modifier.weight(1f).height(46.dp)
-                            .focusRequester(tabs.getValue(section)).focusProperties {
+                        TvScreenButton("${section.label} ($count)", Modifier.weight(1f).height(48.dp)
+                            .focusRequester(tabs.getValue(section))
+                            .onFocusChanged {
+                                if (it.isFocused && initialized) {
+                                    focusedTab = section
+                                    lastTab = section
+                                    if (activeFolder != null || navigation.section != section) {
+                                        navigation.section = section
+                                        navigation.folderId = null
+                                        navigation.clearSelection()
+                                    }
+                                } else if (focusedTab == section) {
+                                    focusedTab = null
+                                }
+                            }
+                            .focusProperties {
                                 up = close
                                 down = when (section) {
                                     LibrarySection.ALL -> foldersButton
@@ -151,6 +171,10 @@ internal fun TorrentLibraryDialog(
                                     else -> sortButton
                                 }
                             }, sectionSelected = activeFolder == null && section == navigation.section) {
+                            if (activeFolder == null && section == navigation.section && selected != null) {
+                                listFocus.requestFocus()
+                                return@TvScreenButton
+                            }
                             navigation.section = section
                             navigation.folderId = null
                             navigation.clearSelection()
@@ -158,8 +182,8 @@ internal fun TorrentLibraryDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvScreenButton(activeFolder?.name ?: "Папки", Modifier.weight(1f).height(44.dp)
-                        .focusRequester(foldersButton).focusProperties {
+                    TvScreenButton(activeFolder?.name ?: "Папки", Modifier.weight(1f).height(48.dp)
+                        .focusRequester(foldersButton).onFocusChanged { if (it.isFocused) listUp = foldersButton }.focusProperties {
                             up = tabs.getValue(LibrarySection.ALL)
                             if (selected != null) down = listFocus
                         }, sectionSelected = activeFolder != null, showDisclosure = true) { choosingFolder = true }
@@ -167,13 +191,13 @@ internal fun TorrentLibraryDialog(
                         ALL_GENRES -> "Жанры"
                         NO_GENRE -> "Без жанра"
                         else -> navigation.genre
-                    }, Modifier.weight(1f).height(44.dp).focusRequester(genreButton).focusProperties {
+                    }, Modifier.weight(1f).height(48.dp).focusRequester(genreButton).onFocusChanged { if (it.isFocused) listUp = genreButton }.focusProperties {
                         up = tabs.getValue(LibrarySection.FAVORITES)
                         if (selected != null) down = listFocus
                     }, sectionSelected = navigation.genre != ALL_GENRES, showDisclosure = true) { choosingGenre = true }
-                    TvScreenButton(navigation.sort.shortLabel, Modifier.weight(1f).height(44.dp)
-                        .focusRequester(sortButton).focusProperties {
-                            up = tabs.getValue(LibrarySection.WATCHED)
+                    TvScreenButton(navigation.sort.shortLabel, Modifier.weight(1f).height(48.dp)
+                        .focusRequester(sortButton).onFocusChanged { if (it.isFocused) listUp = sortButton }.focusProperties {
+                            up = tabs.getValue(sortUp)
                             if (selected != null) down = listFocus
                         }, sectionSelected = navigation.sort != LibrarySort.DEFAULT, showDisclosure = true) { choosingSort = true }
                 }
@@ -194,12 +218,12 @@ internal fun TorrentLibraryDialog(
                     val compact = maxWidth < 610.dp
                     val list: @Composable (Modifier) -> Unit = { modifier ->
                         LazyColumn(
-                            modifier.testTag("torrent-library-list").focusRequester(listFocus).focusRestorer().focusGroup(),
+                            modifier.testTag("torrent-library-list").focusGroup(),
                             state = navigation.listState, verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             itemsIndexed(filtered, key = { _, entry -> entry.id }) { index, entry ->
                                 TvScreenButton(
-                                    entry.item.title, Modifier.fillMaxWidth().height(62.dp)
+                                    entry.item.title, Modifier.fillMaxWidth().height(64.dp)
                                         .focusRequester(requesters[index]).onFocusChanged {
                                             if (it.isFocused) {
                                                 navigation.lastIndex = index
@@ -211,7 +235,8 @@ internal fun TorrentLibraryDialog(
                                             if (compact && index == filtered.lastIndex) down = detailsFocus
                                         },
                                     sectionSelected = entry.id == selected.id, caption = listOfNotNull(
-                                        entry.item.source.label, entry.watchStatus?.label).joinToString(" · "),
+                                        "★".takeIf { entry.favorite }, entry.item.source.label,
+                                        entry.item.releaseYear.takeIf { it > 0 }?.toString(), entry.watchStatus?.label).joinToString(" · "),
                                     showDisclosure = true, onClick = {
                                         navigation.lastIndex = index
                                         navigation.selectedId = entry.id
@@ -242,8 +267,13 @@ internal fun TorrentLibraryDialog(
                 }
             }
         }
-        LaunchedEffect(ids, navigation.section, activeFolder?.id) {
+        LaunchedEffect(ids, navigation.section, activeFolder?.id, navigation.genre, navigation.sort) {
+            if (focusedTab != null) {
+                if (requesters.isNotEmpty()) navigation.listState.scrollToItem(0)
+                return@LaunchedEffect
+            }
             withFrameNanos { }
+            initialized = true
             if (requesters.isEmpty()) {
                 (if (activeFolder != null || navigation.genre != ALL_GENRES) listUp else activeTab).requestFocus()
             } else {
@@ -330,8 +360,8 @@ internal fun TorrentLibraryDialog(
                     else "Раздача будет удалена из всех разделов и папок вместе с локальным файлом. Данные в TorrServe останутся.",
                     15, Color(AppColors.TEXT_SECONDARY))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                    TvScreenButton("Оставить", Modifier.height(46.dp).focusRequester(cancel)) { removal = null }
-                    TvScreenButton(if (isVideo) "Удалить видео" else "Удалить торрент", Modifier.height(46.dp)) {
+                    TvScreenButton("Оставить", Modifier.height(48.dp).focusRequester(cancel)) { removal = null }
+                    TvScreenButton(if (isVideo) "Удалить видео" else "Удалить торрент", Modifier.height(48.dp)) {
                         removal = null
                         onRemove(entry.item)
                     }
@@ -356,27 +386,27 @@ private fun LibraryDetails(
         if (compact) up = listFocus else left = listFocus
     }
     Column(modifier.testTag("library-details").tvPanel(TvScreenColors.panelTop)
-        .padding(if (compact) 10.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TvScreenLabel(entry.item.title, if (compact) 19 else 26, TvScreenColors.text,
+        .padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        TvScreenLabel(entry.item.title, if (compact) 19 else 21, TvScreenColors.text,
             weight = FontWeight.SemiBold, maxLines = 2)
         TvScreenLabel(details, 14, TvScreenColors.secondaryText, maxLines = 2)
         if (compact) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TvScreenButton("Открыть", Modifier.weight(1f).height(44.dp).focusRequester(detailsFocus)
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                TvScreenButton("Открыть", Modifier.weight(1f).height(42.dp).focusRequester(detailsFocus)
                     .then(returnToList), primary = true, onClick = onOpen)
                 TvScreenButton(if (entry.favorite) "Убрать" else "В избранное",
-                    Modifier.weight(1.2f).height(44.dp).then(returnToList), onClick = onFavorite)
-                TvScreenButton("В библиотеку", Modifier.weight(1.2f).height(44.dp).then(returnToList), onClick = onManage)
-                TvScreenButton("Удалить", Modifier.weight(1f).height(44.dp).then(returnToList), onClick = onRemove)
+                    Modifier.weight(1.2f).height(42.dp).then(returnToList), onClick = onFavorite)
+                TvScreenButton("Статус и папки", Modifier.weight(1.2f).height(42.dp).then(returnToList), onClick = onManage)
+                TvScreenButton("Удалить", Modifier.weight(1f).height(42.dp).then(returnToList), onClick = onRemove)
             }
         } else {
-            Spacer(Modifier.height(6.dp))
-            TvScreenButton("Открыть", Modifier.fillMaxWidth().height(46.dp).focusRequester(detailsFocus)
+            Spacer(Modifier.weight(1f))
+            TvScreenButton("Открыть", Modifier.fillMaxWidth().height(42.dp).focusRequester(detailsFocus)
                 .then(returnToList), primary = true, onClick = onOpen)
             TvScreenButton(if (entry.favorite) "Убрать из избранного" else "В избранное",
-                Modifier.fillMaxWidth().height(46.dp).then(returnToList), onClick = onFavorite)
-            TvScreenButton("В библиотеку", Modifier.fillMaxWidth().height(46.dp).then(returnToList), onClick = onManage)
-            TvScreenButton("Удалить", Modifier.fillMaxWidth().height(46.dp).then(returnToList), onClick = onRemove)
+                Modifier.fillMaxWidth().height(42.dp).then(returnToList), onClick = onFavorite)
+            TvScreenButton("Статус и папки", Modifier.fillMaxWidth().height(42.dp).then(returnToList), onClick = onManage)
+            TvScreenButton("Удалить", Modifier.fillMaxWidth().height(42.dp).then(returnToList), onClick = onRemove)
         }
     }
 }

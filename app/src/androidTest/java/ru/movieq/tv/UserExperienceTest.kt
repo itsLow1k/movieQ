@@ -680,14 +680,20 @@ class UserExperienceTest {
         compose.onNodeWithTag("server-recovery").assertTextEquals("TorrServer недоступен")
         compose.onNodeWithTag("main-library").assertIsEnabled().performClick()
         val libraryList = hasAnyAncestor(hasTestTag("torrent-library-list"))
-        compose.onNode(hasText("JacRed · Смотрю") and libraryList).assertExists()
+        compose.onNode(hasText("JacRed · 2001 · Смотрю") and libraryList).assertExists()
         val open = compose.onNode(hasText("Открыть") and isFocused())
         val firstEntry = compose.onNode(hasText("History 0") and libraryList)
         shot("library-main")
         firstEntry.assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
         compose.onNodeWithText("Папки").assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
         compose.onNodeWithText("Все (12)").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
-        compose.onNodeWithText("Избранное (0)").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        firstEntry.assertDoesNotExist()
+        compose.onNodeWithText("Избранное (0)").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        compose.onNodeWithText("Смотрю (2)").assertIsFocused().performKeyInput { pressKey(Key.DirectionLeft) }
+        compose.onNodeWithText("Избранное (0)").assertIsFocused().performKeyInput { pressKey(Key.DirectionLeft) }
+        firstEntry.assertIsDisplayed()
+        compose.onNodeWithText("Все (12)").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithText("Папки").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
         compose.onNodeWithText("Жанры").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
         firstEntry.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
         open.assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
@@ -715,7 +721,10 @@ class UserExperienceTest {
         compose.onNodeWithText("Удалить торрент").performClick()
         compose.runOnIdle { assertEquals(entries[11].item, removed) }
         compose.onNodeWithText("Все (11)", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Смотрю (2)").performClick()
+        compose.onNodeWithText("Смотрю (2)").performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        compose.onNodeWithText("Смотрю (2)").performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNodeWithText("Сортировка").assertIsFocused().performKeyInput { pressKey(Key.DirectionUp) }
+        compose.onNodeWithText("Смотрю (2)").assertIsFocused().performClick()
         firstEntry.assertDoesNotExist()
         compose.onNodeWithText("Жанры").performClick()
         compose.onNodeWithText("Комедия").performClick()

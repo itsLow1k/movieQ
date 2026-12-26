@@ -44,7 +44,8 @@ internal fun TitleCardHeading(
     originalName: String = name,
     descriptionLines: Int = if (compact) 1 else 3,
     bounded: Boolean = false,
-    facts: String = ""
+    facts: String = "",
+    detailsModifier: Modifier = Modifier
 ) {
     var titleOverflow by remember(name) { mutableStateOf(false) }
     var descriptionOverflow by remember(description) { mutableStateOf(false) }
@@ -65,7 +66,7 @@ internal fun TitleCardHeading(
             }
         }
         if (titleOverflow || descriptionOverflow || name != originalName || bounded && description.isNotBlank()) {
-            TitleButton("Подробнее") { details = true }
+            TitleButton("Подробнее", detailsModifier) { details = true }
         }
     }
     if (details) {

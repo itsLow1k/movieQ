@@ -54,7 +54,7 @@ class ActivityRecoveryTest {
                 cookies.setCookie(origin, "bb_session=fixture; Path=/; Secure")
                 lateinit var view: WebView
                 scenario.onActivity {
-                    it.onRuTrackerChallengeRequested()
+                    it.onLoginRequestedFromSettings()
                     view = checkNotNull((field(it, "authController") as AuthWebViewController).getWebView())
                     view.webViewClient = object : android.webkit.WebViewClient() {
                         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {

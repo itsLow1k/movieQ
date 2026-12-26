@@ -45,11 +45,11 @@ import ru.movieq.tv.ui.theme.tvDialogPanel
 import ru.movieq.tv.ui.theme.tvPanel
 
 @Composable
-internal fun HdRezkaCommentsAction(title: String, loadPage: suspend (Int) -> HdRezkaCommentPage) {
+internal fun HdRezkaCommentsAction(title: String, modifier: Modifier, loadPage: suspend (Int) -> HdRezkaCommentPage) {
     val button = remember { FocusRequester() }
     var open by rememberSaveable { mutableStateOf(false) }
     var restoreFocus by remember { mutableStateOf(false) }
-    TitleButton("Комментарии", Modifier.fillMaxWidth().focusRequester(button).testTag("hdrezka-open-comments")) {
+    TitleButton("Комментарии", modifier.fillMaxWidth().focusRequester(button).testTag("hdrezka-open-comments")) {
         open = true
     }
     if (open) HdRezkaCommentsDialog(title, loadPage) {

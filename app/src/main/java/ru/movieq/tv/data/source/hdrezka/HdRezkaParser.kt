@@ -10,7 +10,8 @@ import org.jsoup.nodes.Element
 
 internal data class HdRezkaTitle(
     val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrls: List<HttpUrl> = emptyList(),
-    val genres: String = ""
+    val genres: String = "",
+    val rating: String = ""
 )
 internal data class HdRezkaTranslation(val id: Int, val title: String, val requiresPremium: Boolean = false)
 internal data class HdRezkaEpisode(val season: Int, val number: Int)
@@ -71,6 +72,18 @@ internal object HdRezkaParser {
     private val pixels = Regex("""\d+(?=p)""", RegexOption.IGNORE_CASE)
     private val legacyMarkers = Regex("""//_//(?:IyMjI14hISMjIUBA|QEBAQEAhIyMhXl5e|JCQhIUAkJEBeIUAjJCRA|JCQjISFAIyFAIyM=|Xl5eIUAjIyEhIyM=)""")
 
+    private val scorePattern = Regex("""(?<![\d.,])(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)(?![\d.,])""")
+
+    fun rating(container: Element): String {
+        val fields = container.select("[itemprop=ratingValue], .b-post__info_rates .bold, .b-post__info_rates .num, .b-content__inline_item-rating, .rating")
+        for (field in fields) {
+            val raw = field.attr("content").ifBlank { field.text() }
+            val score = scorePattern.find(raw)?.value?.replace(',', '.') ?: continue
+            if (score.toDouble() > 0) return score
+        }
+        return ""
+    }
+
     fun titles(document: Document, origin: HttpUrl): List<HdRezkaTitle> {
         val cards = document.select("#dle-content .b-content__inline_item").ifEmpty {
             document.select(".b-content__inline_item")
@@ -82,7 +95,7 @@ internal object HdRezkaParser {
                 .ifBlank { card.selectFirst("img[alt]")?.attr("alt").orEmpty() }
             val address = link?.absUrl("href").orEmpty().ifBlank { card.attr("data-url") }
             val posters = posterImages(card.selectFirst(".b-content__inline_item-cover img, img[itemprop=image]"), origin)
-            title(origin, address, name, card.selectFirst(".b-content__inline_item-link div")?.text().orEmpty(), posters)
+            title(origin, address, name, card.selectFirst(".b-content__inline_item-link div")?.text().orEmpty(), posters)?.copy(rating = rating(card))
         }
         if (cards.isNotEmpty() && titles.isEmpty()) throw IOException("HDRezka вернула карточки в неизвестном формате")
         return titles.distinctBy { it.url }
@@ -160,8 +173,12 @@ internal object HdRezkaParser {
         val series = init?.groupValues?.get(1)?.let { it == "Series" }
             ?: (title.url.pathSegments.first() == "series" || document.selectFirst(".b-simple_season__item") != null)
         val genres = document.select("[itemprop=genre]").eachText().distinct().joinToString(", ").take(240)
+        val description = document.select(".b-post__description_text, [itemprop=description]")
+            .map { it.text().ifBlank { it.attr("content") }.trim() }
+            .maxByOrNull { it.length }.orEmpty()
+            .ifBlank { document.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content").orEmpty().trim() }
         return HdRezkaDetails(title.copy(genres = genres.ifBlank { title.genres }), id, series, translations,
-            document.selectFirst(".b-post__description_text, [itemprop=description]")?.text().orEmpty().take(1600))
+            description)
     }
 
     fun titleId(url: HttpUrl): Int? =

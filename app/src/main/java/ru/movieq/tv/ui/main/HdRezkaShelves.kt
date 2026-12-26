@@ -1,6 +1,8 @@
 package ru.movieq.tv.ui.main
 
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,7 +25,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -48,15 +60,8 @@ import ru.movieq.tv.ui.theme.TvScreenColors
 
 private const val SHELF_WINDOW_SIZE = 12
 
-internal data class HdRezkaShelfWindow(
-    val catalogue: HdRezkaCataloguePage,
-    val page: Int = 1,
-    val start: Int = 0
-) {
-    val end get() = minOf(start + SHELF_WINDOW_SIZE, catalogue.titles.size)
-    val titles get() = catalogue.titles.subList(start, end)
-    val hasPrevious get() = start > 0 || page > 1
-    val hasNext get() = end < catalogue.titles.size || catalogue.hasNext
+internal data class HdRezkaShelfWindow(val catalogue: HdRezkaCataloguePage) {
+    val titles get() = catalogue.titles.take(SHELF_WINDOW_SIZE)
 }
 
 internal class HdRezkaShelf(
@@ -70,53 +75,21 @@ internal class HdRezkaShelf(
         private set
     var pendingPage by mutableStateOf<Int?>(1)
         private set
-    var failedPage by mutableStateOf<Int?>(null)
-        private set
-    var reachedEnd by mutableStateOf(false)
-        private set
     var lastFocusedCard by mutableStateOf<FocusRequester?>(null)
     val focusTarget get() = lastFocusedCard ?: focus.takeIf { window != null || error != null }
 
     fun retry() {
-        if (pendingPage == null) pendingPage = failedPage
-    }
-
-    fun move(forward: Boolean) {
-        if (pendingPage != null) return
-        val current = window ?: return
-        error = null
-        failedPage = null
-        reachedEnd = false
-        when {
-            forward && current.end < current.catalogue.titles.size -> window = current.copy(start = current.end)
-            !forward && current.start > 0 -> window = current.copy(start = current.start - SHELF_WINDOW_SIZE)
-            forward && current.hasNext -> pendingPage = current.page + 1
-            !forward && current.hasPrevious -> pendingPage = current.page - 1
-        }
+        if (pendingPage == null) pendingPage = 1
     }
 
     suspend fun load(page: Int) {
-        val current = window
         try {
             val result = client.catalogue(checkNotNull(feature.catalogueFilter), page)
-            if (current != null && page > current.page) {
-                val previous = current.catalogue.titles.mapTo(mutableSetOf()) { it.url }
-                if (result.titles.all { it.url in previous }) {
-                    window = current.copy(catalogue = current.catalogue.copy(hasNext = false))
-                    reachedEnd = true
-                    return
-                }
-            }
             if (result.titles.isEmpty()) throw IOException("Подборка HDRezka недоступна")
-            val start = if (current != null && page < current.page) {
-                (result.titles.lastIndex / SHELF_WINDOW_SIZE) * SHELF_WINDOW_SIZE
-            } else 0
-            window = HdRezkaShelfWindow(result, page, start)
+            window = HdRezkaShelfWindow(result)
             error = null
-            failedPage = null
         } catch (failure: IOException) {
             error = failure.message ?: "Не удалось загрузить подборку"
-            failedPage = page
         } finally {
             pendingPage = null
         }
@@ -154,8 +127,7 @@ internal fun HdRezkaShelfRow(
     val cardHeight = if (artwork) 112.dp else 82.dp
     val rowHeight = cardHeight + 6.dp
     var retryFocused by remember { mutableStateOf(false) }
-    var previousFocused by remember { mutableStateOf(false) }
-    var nextFocused by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     val direction = Modifier.focusProperties {
         upTarget?.let { up = it }
         downTarget?.let { down = it }
@@ -163,6 +135,7 @@ internal fun HdRezkaShelfRow(
     Column(Modifier.fillMaxWidth().testTag("hdrezka-shelf-$filter").revealHomeRow(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HomeLabel(shelf.feature.label, 22, TvScreenColors.text, weight = FontWeight.SemiBold)
+        if (expanded) ShelfCatalogue(shelf, { expanded = false }, onOpen)
         val window = shelf.window
         val error = shelf.error
         if (window == null) {
@@ -180,44 +153,25 @@ internal fun HdRezkaShelfRow(
                 }
             }
         } else {
-            key(window.page, window.start) {
-                val firstCard = remember { FocusRequester() }
-                val lastCard = remember { FocusRequester() }
-                val listState = rememberLazyListState()
-                val restoreFocus = remember { retryFocused || previousFocused || nextFocused }
-                val restoreLast = remember(shelf.reachedEnd) { shelf.reachedEnd && nextFocused }
+            key(window) {
+                val restoreFocus = remember { retryFocused }
                 val titles = window.titles
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().height(rowHeight).testTag("hdrezka-$filter-tiles")
-                        .focusRequester(shelf.focus).focusGroup(),
-                    state = listState,
+                        .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(vertical = 3.dp)
                 ) {
-                    if (window.hasPrevious) item(key = "previous") {
-                        ShelfPageButton("Предыдущие", window.page - 1, shelf,
-                            direction.height(cardHeight).testTag("hdrezka-$filter-previous")
-                                .onFocusChanged { previousFocused = it.isFocused }) { shelf.move(forward = false) }
-                    }
                     items(titles, key = { it.url.toString() }) { title ->
-                        HdRezkaShelfCard(title, shelf, artwork, direction.height(cardHeight)
-                            .then(if (title == titles.first()) Modifier.focusRequester(firstCard) else Modifier)
-                            .then(if (title == titles.last()) Modifier.focusRequester(lastCard) else Modifier), onOpen)
+                        val card = if (title == titles.first()) direction.focusRequester(shelf.focus) else direction
+                        HdRezkaShelfCard(title, shelf, artwork, card.height(cardHeight), onOpen)
                     }
-                    if (window.hasNext) item(key = "next") {
-                        ShelfPageButton("Ещё", window.page + 1, shelf,
-                            direction.height(cardHeight).testTag("hdrezka-$filter-next")
-                                .onFocusChanged { nextFocused = it.isFocused }) { shelf.move(forward = true) }
+                    item(key = "more") {
+                        TitleButton("Ещё", direction.height(cardHeight).width(168.dp)
+                            .testTag("hdrezka-$filter-more")) { expanded = true }
                     }
                 }
-                LaunchedEffect(Unit) { if (restoreFocus) firstCard.requestFocus() }
-                LaunchedEffect(shelf.reachedEnd) {
-                    if (restoreLast) {
-                        listState.scrollToItem(titles.lastIndex + if (window.hasPrevious) 1 else 0)
-                        withFrameNanos { }
-                        lastCard.requestFocus()
-                    }
-                }
+                LaunchedEffect(Unit) { if (restoreFocus) shelf.focus.requestFocus() }
             }
         }
     }
@@ -246,10 +200,7 @@ private fun HdRezkaShelfCard(
         onClick = { onOpen(title, cardFocus) }
     ) { ink, _ ->
         if (artwork) {
-            val image by produceState<Bitmap?>(null, title) {
-                value = shelf.posters.load(title, shelf.client, allowDetailLookup = false)
-            }
-            TitleArtwork(image, Modifier.size(64.dp, 96.dp))
+            ShelfPoster(title, shelf, Modifier.size(64.dp, 96.dp), compact = true)
         }
         Column(Modifier.weight(1f).padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             HomeLabel(title.title, 16, ink, weight = FontWeight.SemiBold, maxLines = 3)
@@ -260,16 +211,78 @@ private fun HdRezkaShelfCard(
 }
 
 @Composable
-private fun ShelfPageButton(label: String, target: Int, shelf: HdRezkaShelf, modifier: Modifier, onClick: () -> Unit) {
-    val problem = shelf.error.takeIf { shelf.failedPage == target }
-    TvButtonSurface(modifier.width(168.dp), idleSurface = TvScreenColors.panel, onClick = onClick) { ink, _ ->
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            HomeLabel(when {
-                shelf.pendingPage == target -> "Загрузка…"
-                problem != null -> "Повторить"
-                else -> label
-            }, 17, ink, weight = FontWeight.SemiBold)
-            if (problem != null) HomeLabel(problem, 13, ink, maxLines = 2)
+private fun ShelfCatalogue(
+    home: HdRezkaShelf,
+    close: () -> Unit,
+    onOpen: (HdRezkaTitle, FocusRequester) -> Unit
+) {
+    val initial = home.window?.catalogue ?: return
+    var titles by remember { mutableStateOf(initial.titles) }
+    var nextPage by remember { mutableStateOf(if (initial.hasNext) 2 else null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val grid = rememberLazyGridState()
+    val first = remember { FocusRequester() }
+    val nearEnd by remember {
+        derivedStateOf { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= titles.size - 7 }
+    }
+    LaunchedEffect(nearEnd, nextPage, error) {
+        val page = nextPage ?: return@LaunchedEffect
+        if (!nearEnd || error != null) return@LaunchedEffect
+        try {
+            val result = home.client.catalogue(checkNotNull(home.feature.catalogueFilter), page)
+            val known = titles.mapTo(mutableSetOf()) { it.url }
+            val additions = result.titles.filter { known.add(it.url) }
+            titles = titles + additions
+            nextPage = (page + 1).takeIf { result.hasNext && additions.isNotEmpty() }
+        } catch (failure: IOException) {
+            error = failure.message ?: "Не удалось загрузить подборку"
+        }
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(TvScreenColors.panel).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TitleButton("Назад", onClick = close)
+                HomeLabel(home.feature.label, 22, TvScreenColors.text, Modifier.weight(1f))
+            }
+            LazyVerticalGrid(GridCells.Fixed(6), Modifier.fillMaxSize().testTag("catalogue-grid"), state = grid,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                itemsIndexed(titles, key = { _, title -> title.url.toString() }) { index, title ->
+                    val focus = remember { if (index == 0) first else FocusRequester() }
+                    TvButtonSurface(Modifier.focusRequester(focus), idleSurface = TvScreenColors.panel,
+                        padding = PaddingValues(3.dp), onClick = { onOpen(title, focus) }) { ink, _ ->
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ShelfPoster(title, home, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                            HomeLabel(title.title, 15, ink, maxLines = 2)
+                        }
+                    }
+                }
+                if (error != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        TitleButton("Повторить", Modifier.testTag("catalogue-retry")) { error = null }
+                    }
+                }
+            }
+            LaunchedEffect(Unit) { first.requestFocus() }
+        }
+    }
+}
+
+@Composable
+private fun ShelfPoster(title: HdRezkaTitle, shelf: HdRezkaShelf, modifier: Modifier, compact: Boolean = false) {
+    val image by produceState<Bitmap?>(null, shelf, title) {
+        value = shelf.posters.load(title, shelf.client, allowDetailLookup = false)
+    }
+    val rating = title.rating
+    Box(modifier, contentAlignment = Alignment.TopStart) {
+        TitleArtwork(image, Modifier.fillMaxSize(), ContentScale.Crop)
+        if (rating.isNotBlank()) {
+            HomeLabel("★ $rating", if (compact) 12 else 14, Color.White,
+                Modifier.padding(if (compact) 3.dp else 6.dp)
+                    .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                weight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }

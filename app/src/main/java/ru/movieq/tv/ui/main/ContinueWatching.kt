@@ -30,6 +30,8 @@ import ru.movieq.tv.ui.hdrezka.playbackTime
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvPanelFrame
 
+internal fun continueWatchingHeight(compact: Boolean) = if (compact) 108.dp else 144.dp
+
 @Composable
 internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compact: Boolean,
                               actionModifier: Modifier, index: Int, count: Int, onContinue: () -> Unit) {
@@ -42,7 +44,7 @@ internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compa
     Row(
         Modifier.fillMaxWidth().testTag("continue-watching").revealHomeRow().tvPanelFrame()
             .background(Brush.horizontalGradient(listOf(TvScreenColors.panelTop, TvScreenColors.background.copy(alpha = .80f))))
-            .height(if (compact) 108.dp else 144.dp)
+            .height(continueWatchingHeight(compact))
             .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = if (compact) 10.dp else 14.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically

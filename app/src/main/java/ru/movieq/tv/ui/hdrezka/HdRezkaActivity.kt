@@ -100,7 +100,7 @@ import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvPanel
 
 internal class HdRezkaActivity : ComponentActivity() {
-    private enum class CardFocus { BACK, PLAY, PARAMETERS, MORE, RETRY, SEASON, EPISODE }
+    private enum class CardFocus { BACK, DETAILS, PLAY, PARAMETERS, MORE, COMMENTS, RETRY, SEASON, EPISODE }
 
     private class Menu(val heading: String, val title: HdRezkaTitle? = null) {
         var status by mutableStateOf<String?>(null)
@@ -165,6 +165,7 @@ internal class HdRezkaActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!ru.movieq.tv.TermsActivity.requireAcceptance(this)) return
         val savedUrl = intent.getStringExtra(EXTRA_TITLE_URL)
         openedFromLibrary = savedUrl != null
         searchQuery = intent.getStringExtra(EXTRA_QUERY)?.trim().orEmpty()
@@ -547,6 +548,18 @@ internal class HdRezkaActivity : ComponentActivity() {
         val saved = if (setup != null && (!isSeries || selected != null)) {
             progress.position(TorrentHistoryStore.itemKey(title.libraryItem(selected)))
         } else 0L
+        val settings by hdRezkaContent.collectAsState(sourcePreferences.hdRezkaContentSettings())
+        val hasComments = HdRezkaFeature.COMMENTS in settings.enabled
+        val comments = remember { FocusRequester() }
+        val detailsFocus = remember { FocusRequester() }
+        val hasDescription = !setup?.details?.description.isNullOrBlank()
+        val aboveActions = if (hasDescription) detailsFocus else back
+        val firstAction = when {
+            canPlay -> play
+            canRetry -> retry
+            canEdit -> parameters
+            else -> more
+        }
         val fallback = when {
             canPlay -> play
             hasEpisodes -> episode
@@ -554,15 +567,17 @@ internal class HdRezkaActivity : ComponentActivity() {
             canRetry -> retry
             else -> back
         }
-        LaunchedEffect(windowFocused, hasEpisodes, canPlay, canEdit, canRetry) {
+        LaunchedEffect(windowFocused, hasEpisodes, canPlay, canEdit, canRetry, hasComments) {
             if (opened || !windowFocused) return@LaunchedEffect
             val target = when (restore) {
                 CardFocus.PLAY -> play.takeIf { canPlay }
                 CardFocus.PARAMETERS -> parameters.takeIf { canEdit }
                 CardFocus.EPISODE -> episode.takeIf { hasEpisodes }
                 CardFocus.SEASON -> season.takeIf { hasEpisodes }
+                CardFocus.COMMENTS -> comments.takeIf { hasComments }
                 CardFocus.MORE -> more
                 CardFocus.RETRY -> retry.takeIf { canRetry }
+                CardFocus.DETAILS -> detailsFocus.takeIf { hasDescription }
                 CardFocus.BACK -> back
                 null -> fallback
             }
@@ -572,11 +587,12 @@ internal class HdRezkaActivity : ComponentActivity() {
                 opened = true
             }
         }
-        LaunchedEffect(canRetry, canPlay, canEdit, windowFocused) {
+        LaunchedEffect(canRetry, canPlay, canEdit, windowFocused, hasComments) {
             if (opened && windowFocused && !showParameters && !showMore) {
                 val lost = when (menu.focus) {
                     CardFocus.PLAY -> !canPlay
                     CardFocus.PARAMETERS -> !canEdit
+                    CardFocus.COMMENTS -> !hasComments
                     CardFocus.RETRY -> !canRetry
                     else -> false
                 }
@@ -618,12 +634,7 @@ internal class HdRezkaActivity : ComponentActivity() {
             Column(Modifier.fillMaxSize().padding(horizontal = horizontal, vertical = vertical),
                 verticalArrangement = Arrangement.spacedBy(gap)) {
                 TitleButton("Назад", Modifier.focusRequester(back).focusProperties {
-                    down = when {
-                        canPlay -> play
-                        canRetry -> retry
-                        canEdit -> parameters
-                        else -> more
-                    }
+                    down = if (hasDescription) detailsFocus else firstAction
                     if (hasEpisodes) right = episode
                 }.onFocusChanged {
                     if (it.isFocused) {
@@ -638,7 +649,17 @@ internal class HdRezkaActivity : ComponentActivity() {
                     Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
                         TitleCardHeading(title.title, metadata, setup?.details?.description.orEmpty(), compact,
                             Modifier.weight(1f, fill = false).fillMaxWidth(),
-                            descriptionLines = Int.MAX_VALUE, bounded = true, facts = facts)
+                            descriptionLines = if (compact) 2 else 3, bounded = true, facts = facts,
+                            detailsModifier = Modifier.focusRequester(detailsFocus).focusProperties {
+                                up = back
+                                down = firstAction
+                                if (hasEpisodes) right = episode
+                            }.onFocusChanged {
+                                if (it.isFocused) {
+                                    menu.focus = CardFocus.DETAILS
+                                    previousAction = detailsFocus
+                                }
+                            })
                         Column(Modifier.widthIn(max = 370.dp).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
                             Row(Modifier.fillMaxWidth().height(46.dp),
@@ -656,6 +677,11 @@ internal class HdRezkaActivity : ComponentActivity() {
                                 }
                                 if (canRetry && !showParameters) {
                                     TitleButton("Повторить", Modifier.focusRequester(retry)
+                                        .focusProperties {
+                                            up = aboveActions
+                                            down = if (canEdit) parameters else more
+                                            if (hasEpisodes) right = episode
+                                        }
                                         .onFocusChanged {
                                             if (it.isFocused) {
                                                 menu.focus = CardFocus.RETRY
@@ -672,6 +698,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                             HdRezkaPlayButton(canPlay, Modifier.fillMaxWidth().focusRequester(play)
                                 .focusProperties {
                                     if (hasEpisodes) right = episode
+                                    up = aboveActions
                                     down = if (canEdit) parameters else more
                                 }.onFocusChanged {
                                     if (it.isFocused) {
@@ -683,7 +710,8 @@ internal class HdRezkaActivity : ComponentActivity() {
                                 TitleButton("Озвучка и качество", Modifier.weight(1f).focusRequester(parameters)
                                     .focusProperties {
                                         right = more
-                                        if (canPlay) up = play
+                                        up = if (canPlay || canRetry) firstAction else aboveActions
+                                        if (hasComments) down = comments
                                     }.onFocusChanged {
                                         if (it.isFocused) {
                                             menu.focus = CardFocus.PARAMETERS
@@ -694,13 +722,26 @@ internal class HdRezkaActivity : ComponentActivity() {
                                 TitleButton("Ещё", Modifier.focusRequester(more).focusProperties {
                                     if (hasEpisodes) right = episode
                                     if (canEdit) left = parameters
-                                    if (canPlay) up = play
+                                    up = if (canPlay || canRetry) firstAction else aboveActions
+                                    if (hasComments) down = comments
                                 }.onFocusChanged {
                                     if (it.isFocused) {
                                         menu.focus = CardFocus.MORE
                                         previousAction = more
                                     }
                                 }.testTag("title-more")) { showMore = true }
+                            }
+                            if (hasComments) {
+                                HdRezkaCommentsAction(title.title, Modifier.focusRequester(comments)
+                                    .focusProperties {
+                                        up = if (canEdit) parameters else more
+                                        if (hasEpisodes) right = episode
+                                    }.onFocusChanged {
+                                        if (it.isFocused) {
+                                            menu.focus = CardFocus.COMMENTS
+                                            previousAction = comments
+                                        }
+                                    }) { page -> client.comments(title, setup?.details?.id, page) }
                             }
                         }
                     }
@@ -709,6 +750,8 @@ internal class HdRezkaActivity : ComponentActivity() {
                             Modifier.width(episodesWidth).fillMaxHeight(),
                             episode, season,
                             left = when (previousAction) {
+                                comments -> if (hasComments) comments else more
+                                detailsFocus -> aboveActions
                                 play -> if (canPlay) play else more
                                 parameters -> if (canEdit) parameters else more
                                 retry -> if (canRetry) retry else more
@@ -764,7 +807,6 @@ internal class HdRezkaActivity : ComponentActivity() {
         if (showMore) {
             TitleMorePanel({ showMore = false }) { first ->
                 TitleActions(details, first) {}
-                CommentsAction(title, setup?.details?.id)
             }
         }
     }
@@ -794,14 +836,6 @@ internal class HdRezkaActivity : ComponentActivity() {
         episode = episode?.let { LibraryEpisode(it.season, it.number) },
         searchQuery = searchQuery, genres = genres
     )
-
-    @Composable
-    private fun CommentsAction(title: HdRezkaTitle, id: Int? = null) {
-        val settings by hdRezkaContent.collectAsState(sourcePreferences.hdRezkaContentSettings())
-        if (HdRezkaFeature.COMMENTS in settings.enabled) {
-            HdRezkaCommentsAction(title.title) { page -> client.comments(title, id, page) }
-        }
-    }
 
     private fun load(title: HdRezkaTitle, selection: Bundle?, existing: Menu?, fetch: suspend (Menu) -> Unit) {
         val menu = existing ?: Menu(title.title, title).also {

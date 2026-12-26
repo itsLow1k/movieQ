@@ -200,6 +200,11 @@ class SettingsController internal constructor(
 
     fun show() = showAccount()
 
+    fun showRuTrackerLogin() {
+        returnToAccountRow("login", SourceSearchMode.HTML)
+        ruTrackerLoginOpen = true
+    }
+
     fun showHdRezkaLogin(address: String? = null) {
         closeSettingsAfterHdRezkaLogin = !isShowing()
         returnToAccountRow("hdRezkaLogin", SourceSearchMode.HD_REZKA)
@@ -844,6 +849,9 @@ class SettingsController internal constructor(
         rows.Group("Обновление приложения", "appUpdate") {
             rows.SettingRow("appUpdate", "Проверить обновления на GitHub", "Версия ${BuildConfig.VERSION_NAME}",
                 onClick = appUpdate::check)
+            rows.SettingRow("terms", "О приложении", "Лицензия, правила и данные") {
+                activity.startActivity(android.content.Intent(activity, ru.movieq.tv.TermsActivity::class.java))
+            }
         }
         rows.Group("Диагностика", "logs") {
             rows.SettingRow("logs", "Где найти журналы ошибок") {

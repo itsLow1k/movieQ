@@ -132,3 +132,11 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
+
+val legalAssets = tasks.register<Sync>("prepareLegalAssets") {
+    from(rootProject.file("LICENSE"))
+    from(rootProject.file("docs/PRIVACY.md"))
+    into(layout.buildDirectory.dir("generated/legalAssets"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/legalAssets").get().asFile)
+tasks.named("preBuild").configure { dependsOn(legalAssets) }

@@ -5,6 +5,19 @@ import org.junit.Test
 import ru.movieq.tv.data.source.rutracker.RuTrackerAvailabilityPolicy
 
 class RuTrackerAvailabilityStateTest {
+    @org.junit.Test
+    fun otherSourcesRequireSuccessfulCheck() {
+        for (source in ru.movieq.tv.data.settings.SourceSearchMode.values()) {
+            if (source == ru.movieq.tv.data.settings.SourceSearchMode.HTML) continue
+            val state = AuthUiState(source = source, authenticated = true)
+            assertFalse(state.ruTrackerSearchAvailable)
+            assertFalse(state.copy(ruTrackerSiteAvailable = false).ruTrackerSearchAvailable)
+            val available = state.copy(ruTrackerSiteAvailable = true)
+            assertFalse(available.copy(ruTrackerSiteChecking = true).ruTrackerSearchAvailable)
+            assertTrue(available.ruTrackerSearchAvailable)
+        }
+    }
+
     @Test fun onlyConfirmedLoginCanStartRuTrackerSearch() {
         val state = AuthUiState(ruTrackerSiteProblem = "Таймаут проверки")
         assertFalse(AuthUiState().ruTrackerSearchAvailable)

@@ -113,7 +113,7 @@ open class MainActivity : ComponentActivity(),
             viewModel.selectedSource == SourceSearchMode.HD_REZKA &&
             address in appContainer.appPreferences.hdRezkaOrigins) {
             settingsController.requireHdRezkaLogin(address)
-            mainScreenView.openHdRezkaLogin { settingsController.showHdRezkaLogin(address) }
+            mainScreenView.openSourceLogin { settingsController.showHdRezkaLogin(address) }
         }
     }
 
@@ -154,9 +154,13 @@ open class MainActivity : ComponentActivity(),
     private var showLaunchPreview by mutableStateOf(false)
     private val appUpdate by lazy { AppUpdateSettings(this, lifecycleScope) }
 
+    private var awaitingTerms = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_MovieQ)
         super.onCreate(savedInstanceState)
+        awaitingTerms = !TermsActivity.requireAcceptance(this)
+        if (awaitingTerms) return
         showLaunchPreview = !related && savedInstanceState == null
         torrServeAppLauncher = TorrServeAppLauncher(this)
         if (savedInstanceState?.getBoolean(TORRSERVE_PERMISSION_PENDING) == true) {
@@ -226,8 +230,7 @@ open class MainActivity : ComponentActivity(),
                 }
                 if (confirmed != viewModel.searchState.value.query || isFinishing || settingsController.isShowing() ||
                     searchController.isResultsShowing() || viewModel.cardItem != null) return@launch
-                if (ready != null && ready.ruTrackerSearchAvailable &&
-                    (ready.ruTrackerSiteAvailable == true || ready.ruTrackerChallengeRequired || ready.rutorMode)) {
+                if (ready != null && ready.ruTrackerSearchAvailable) {
                     onSearchRequested(confirmed)
                 }
             }
@@ -235,17 +238,20 @@ open class MainActivity : ComponentActivity(),
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        if (awaitingTerms) return super.onSaveInstanceState(outState)
         outState.putString(SEARCH_QUERY_STATE, viewModel.searchState.value.query)
         outState.putBoolean(TORRSERVE_PERMISSION_PENDING, torrServeAppLauncher.waitingForPermission)
         super.onSaveInstanceState(outState)
     }
 
     override fun onStop() {
+        if (awaitingTerms) return super.onStop()
         voiceSearchController.destroy()
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (awaitingTerms) return super.onDestroy()
         torrServeAppLauncher.close()
         voiceSearchController.destroy()
         if (::authController.isInitialized) authController.destroy()
@@ -257,6 +263,7 @@ open class MainActivity : ComponentActivity(),
 
     override fun onResume() {
         super.onResume()
+        if (awaitingTerms) return
         searchController.invalidateChangedAddresses()
         mainScreenView.refreshPlaybackProgress()
         viewModel.refreshSearchHistory()
@@ -283,6 +290,7 @@ open class MainActivity : ComponentActivity(),
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (awaitingTerms) return
         if (hasFocus && restoreSearchFocusOnResume) {
             restoreSearchFocusOnResume = false
             requireRoot().post {
@@ -521,10 +529,14 @@ open class MainActivity : ComponentActivity(),
         voiceSearchController.close(restoreFocus = false)
         mainScreenView.setSearchQuery(query)
         val auth = viewModel.authState.value
+        if (auth.source == SourceSearchMode.HTML && !auth.ruTrackerReady && !auth.ruTrackerChallengeRequired) {
+            onRuTrackerChallengeRequested()
+            return
+        }
         if (auth.hdRezkaMode) {
             if (!auth.ruTrackerSearchAvailable) {
                 if (!auth.ruTrackerSiteChecking && auth.hdRezkaLoginRequired) {
-                    mainScreenView.openHdRezkaLogin(::onHdRezkaLoginRequested)
+                    mainScreenView.openSourceLogin(::onHdRezkaLoginRequested)
                 }
                 return
             }
@@ -619,6 +631,10 @@ open class MainActivity : ComponentActivity(),
             settingsController.showSourceServers()
             settingsController.checkRuTrackerAvailability(showToast = false, restart = true, source = SourceSearchMode.HTML)
             return
+        }
+        if (viewModel.sourceAuth(SourceSearchMode.HTML).ruTrackerChallengeRequired) {
+            appContainer.sessionRepository.flushCookies()
+            settingsController.checkRuTrackerAvailability(showToast = false, restart = true, source = SourceSearchMode.HTML)
         }
         if (reopenSettingsAfterLogin) {
             reopenSettingsAfterLogin = false
@@ -717,6 +733,7 @@ open class MainActivity : ComponentActivity(),
 
     @Suppress("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (awaitingTerms) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN) showLaunchPreview = false
         if (confirmKeyGuard.shouldConsume(event)) return true
         if (voiceSearchController.state != VoiceSearchController.State.IDLE && event.keyCode == KeyEvent.KEYCODE_BACK) {

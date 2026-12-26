@@ -68,12 +68,10 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
     var error by remember { mutableStateOf<String?>(null) }
     val startOrigin = remember(address) { HdRezkaSite.origin(address) }
     var redirectedOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
-    var approvedOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
     var prefillOrigin by remember(address) { mutableStateOf<HttpUrl?>(null) }
     val pageOrigin = HdRezkaSite.pageOrigin(currentUrl)
     val knownOrigin = pageOrigin != null && (pageOrigin == startOrigin || pageOrigin.toString() in addresses)
     val mirror = pageOrigin?.takeIf { it != startOrigin && (knownOrigin || it == redirectedOrigin) }
-    val needsApproval = mirror != null && !knownOrigin && mirror != approvedOrigin
     val close = remember { FocusRequester() }
     var panelVisible by remember { mutableStateOf(true) }
     DisposableEffect(Unit) {
@@ -107,8 +105,11 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                         private var pendingConfirm: KeyEvent? = null
 
                         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                            if (event.keyCode == KeyEvent.KEYCODE_MENU) {
-                                if (event.action == KeyEvent.ACTION_UP) panelVisible = true
+                            if (!panelVisible && (event.keyCode == KeyEvent.KEYCODE_BACK ||
+                                    event.keyCode == KeyEvent.KEYCODE_MENU)) {
+                                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                                    if (!cursor.returnToPanelOnBack()) panelVisible = true
+                                }
                                 return true
                             }
                             val handled = cursor.handleKey(event)
@@ -152,7 +153,6 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                                             (redirect || !request.hasGesture()) &&
                                                 from != null && (from == startOrigin || from == redirectedOrigin)
                                         }
-                                        approvedOrigin = null
                                     }
                                 }
                                 return false
@@ -223,9 +223,8 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                         .testTag("source-website-controls")
                         .onPreviewKeyEvent {
-                            if (it.key == Key.DirectionUp || it.key == Key.DirectionDown) {
-                                if (it.type == KeyEventType.KeyDown) {
-                                    browser?.requestFocus()
+                            if (it.key == Key.DirectionUp) {
+                                if (it.type == KeyEventType.KeyUp && browser?.requestFocus() == true) {
                                     panelVisible = false
                                 }
                                 true
@@ -252,10 +251,6 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                                 prefillOrigin != null -> Unit
                                 origin == null || view == null || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty()) ->
                                     error = "Откройте страницу входа HDRezka для заполнения."
-                                needsApproval -> {
-                                    approvedOrigin = origin
-                                    error = "Проверьте адрес ${origin.toString().removeSuffix("/")}. Нажмите «Заполнить и войти» ещё раз, чтобы отправить сохранённые данные на этот домен."
-                                }
                                 else -> {
                                     error = "Ожидаем форму входа HDRezka…"
                                     prefillOrigin = origin
@@ -270,10 +265,13 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                             browser?.let { if (it.canGoBack()) it.goBack() else finish(null) }
                         }
                     }
-                    TvScreenLabel(currentUrl, 14, Color(AppColors.TEXT_SECONDARY), maxLines = 1, align = TextAlign.Center)
+                    val destination = if (mirror != null && !knownOrigin) {
+                        "Проверьте адрес перед отправкой пароля: ${mirror.toString().removeSuffix("/")}"
+                    } else currentUrl
+                    TvScreenLabel(destination, 14, Color(AppColors.TEXT_SECONDARY), maxLines = 1, align = TextAlign.Center)
                     TvScreenLabel(error ?: if (loading) "Загружаем сайт…" else "Войдите на сайте. Если появится капча — сначала пройдите её.",
                         14, Color(AppColors.TEXT_SECONDARY), maxLines = 2, align = TextAlign.Center)
-                    TvScreenLabel("↑ / ↓ — перейти к сайту · Удерживайте OK на сайте, чтобы переключить курсор", 15,
+                    TvScreenLabel("↑ — скрыть кнопки и перейти к сайту · Назад — вернуть кнопки", 15,
                         Color(AppColors.TEXT_SECONDARY), align = TextAlign.Center)
                 }
             } else {

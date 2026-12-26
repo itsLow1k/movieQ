@@ -69,3 +69,9 @@ adb shell am start -n ru.movieq.tv.releasecheck/ru.movieq.tv.MainActivity
 - HTTP оставлен для локального TorrServer и пользовательских серверов JacRed. Публичные сервисы постеров и HTML RuTracker используют HTTPS. Удаление общей поддержки HTTP сломало бы существующие локальные подключения.
 - В release работает R8; методы JavascriptInterface защищены от переименования, подробные диагностические Log.d/v/i удаляются. Ошибки остаются в ограниченном журнале приложения.
 - Логотип TMDB использует градиент на API 24+ и одноцветный вариант на поддерживаемом API 23.
+
+## Условия в описании выпуска
+
+При изменении LICENSE или docs/PRIVACY.md обновите редакцию документа. В описание каждого выпуска включите ссылки с тегом выпуска вместо TAG.
+
+[Лицензия и правила movieQ](https://github.com/itsLow1k/movieQ/blob/TAG/LICENSE) · [Данные](https://github.com/itsLow1k/movieQ/blob/TAG/docs/PRIVACY.md)
