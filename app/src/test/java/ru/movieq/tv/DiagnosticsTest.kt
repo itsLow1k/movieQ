@@ -15,7 +15,7 @@ class DiagnosticsTest {
         }
         val first = Diagnostics.key(FailureAt.RUTOR, IllegalStateException(secret, error).apply { stackTrace = emptyArray() })
         assertTrue(Diagnostics.valid(first))
-        assertTrue(first.matches(Regex("""diag:[0-9.]+d[0-9]+\.rutor\.timeout\.0\.0\.[0-9a-f]{8}x90""")))
+        assertTrue(first.matches(Regex("""diag:${Regex.escape(BuildConfig.VERSION_NAME.substringBefore('-'))}d${BuildConfig.VERSION_CODE}\.rutor\.timeout\.0\.0\.[0-9a-f]{8}x90""")))
         assertFalse("password" in first)
         assertFalse("MainActivity" in first)
         assertFalse(Diagnostics.valid(first + ".user"))
