@@ -9,6 +9,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import ru.movieq.tv.data.network.MovieQVps
@@ -59,6 +61,16 @@ internal fun queuedCounters(values: Map<String, *>): MutableMap<String, Int> = m
     }
 }
 
+private enum class PromptReport(val initialDelay: Long) {
+    UPGRADE(0), ERRORS(5_000)
+}
+
+private fun promptReport(key: String) = when {
+    key == Metric.UPDATED.code -> PromptReport.UPGRADE
+    key.startsWith("errors:") || key.startsWith("diag:") || key == Metric.UPDATE_ERROR.code -> PromptReport.ERRORS
+    else -> null
+}
+
 // Only fixed counter names can enter this queue. Never pass an error message, URL or query.
 internal object Metrics {
     private var prefs: SharedPreferences? = null
@@ -67,6 +79,7 @@ internal object Metrics {
         MovieQVps.client.newCall(request).execute().use { it.code }
     }
     private var appContext: Context? = null
+    private val pending = mutableMapOf<PromptReport, Job>()
     private var sending = false
     private val day get() = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis())
 
@@ -74,10 +87,22 @@ internal object Metrics {
         if (BuildConfig.REPORT_KEY.isEmpty()) return
         val p = context.getSharedPreferences("daily_counts", Context.MODE_PRIVATE)
         appContext = context.applicationContext
-        prefs = p
+        if (prefs !== p) {
+            pending.values.forEach { it.cancel() }
+            pending.clear()
+            prefs = p
+        }
         val previous = p.getInt("version", 0)
-        if (previous in 1 until BuildConfig.VERSION_CODE) hit(Metric.UPDATED)
-        if (previous != BuildConfig.VERSION_CODE) p.edit().putInt("version", BuildConfig.VERSION_CODE).apply()
+        if (previous != BuildConfig.VERSION_CODE) {
+            val edit = p.edit().putInt("version", BuildConfig.VERSION_CODE)
+            if (previous in 1 until BuildConfig.VERSION_CODE) {
+                val key = Metric.UPDATED.code
+                edit.putInt(key, (p.getInt(key, 0) + 1).coerceAtMost(10000))
+                edit.remove(PromptReport.UPGRADE.name)
+            }
+            edit.apply()
+        }
+        queuedCounters(p.all).keys.mapNotNull(::promptReport).distinct().forEach { schedule(p, it) }
         if (launch) hit(Metric.LAUNCH)
         flush()
     }
@@ -116,6 +141,40 @@ internal object Metrics {
         if (key.startsWith("diag:") && !p.contains(key) && p.all.keys.count { it.startsWith("diag:") } >= 64) return
         val edit = p.edit().putInt(key, (p.getInt(key, 0) + 1).coerceAtMost(10000))
         if (sync) edit.commit() else edit.apply()
+        if (!sync) promptReport(key)?.let { schedule(p, it) }
+    }
+
+    // Called under the Metrics lock. A fixed window lets a continuous stream make progress.
+    private fun schedule(p: SharedPreferences, group: PromptReport) {
+        if (group in pending) return
+        val wait = (p.getLong(group.name, 0) - System.currentTimeMillis()).coerceIn(0L, 1_800_000L)
+        pending[group] = worker.launch {
+            delay(maxOf(wait, group.initialDelay))
+            val batch = synchronized(this@Metrics) {
+                if (prefs !== p) return@launch
+                p.edit().putLong(group.name, System.currentTimeMillis() + 60_000).apply()
+                // The endpoint accepts one counter per request. Bound even a burst of distinct failures.
+                queuedCounters(p.all).filterKeys { promptReport(it) == group }
+                    .entries.shuffled().take(8)
+            }
+            val success = MovieQVps.quietly("metrics") { send(p, batch) } == true
+            synchronized(this@Metrics) {
+                if (prefs !== p) return@launch
+                pending.remove(group)
+                val retryKey = "retry_" + group.name
+                val edit = p.edit()
+                if (success) {
+                    edit.remove(retryKey)
+                    if (group == PromptReport.UPGRADE) edit.remove(group.name)
+                } else {
+                    val retry = (p.getLong(retryKey, 30_000) * 2).coerceAtMost(1_800_000)
+                    edit.putLong(retryKey, retry).putLong(group.name, System.currentTimeMillis() + retry)
+                }
+                edit.apply()
+                // Includes increments during the request and counts above the server limit.
+                if (queuedCounters(p.all).keys.any { promptReport(it) == group }) schedule(p, group)
+            }
+        }
     }
 
     // One upload window per UTC day. Unsent counters survive offline sessions.
@@ -124,7 +183,7 @@ internal object Metrics {
         val today = day
         if (p.getLong("last", -1) >= today || sending) return
         p.edit().putLong("last", today).apply()
-        val counters = queuedCounters(p.all)
+        val counters = queuedCounters(p.all).apply { keys.removeAll { promptReport(it) != null } }
         val country = Locale.getDefault().country
         if (country in Locale.getISOCountries()) counters["region:$country"] = 1
         val android = Build.VERSION.RELEASE.substringBefore('.').toIntOrNull()
@@ -135,7 +194,7 @@ internal object Metrics {
         worker.launch {
             try {
                 MovieQVps.quietly("metrics") {
-                    send(p, counters, context)
+                    if (send(p, counters.entries.shuffled()) && context != null) reportDevice(p, context)
                 }
             } finally {
                 synchronized(this@Metrics) { sending = false }
@@ -143,8 +202,8 @@ internal object Metrics {
         }
     }
 
-    private fun send(p: SharedPreferences, counters: Map<String, Int>, context: Context?) {
-        for ((key, count) in counters.entries.shuffled()) {
+    private fun send(p: SharedPreferences, counters: List<Map.Entry<String, Int>>): Boolean {
+        for ((key, count) in counters) {
             val limit = when {
                 key == "update:upgraded" -> 1
                 key.startsWith("diag:") || key.startsWith("update:") -> 100
@@ -155,7 +214,7 @@ internal object Metrics {
             synchronized(this) {
                 if (status != 204) {
                     MovieQVps.log("metrics", "HTTP $status")
-                    return
+                    return false
                 }
                 val remaining = p.getInt(key, 0) - sent
                 val edit = p.edit()
@@ -163,7 +222,7 @@ internal object Metrics {
                 edit.apply()
             }
         }
-        if (context != null) reportDevice(p, context)
+        return true
     }
 
     internal fun reportDevice(p: SharedPreferences, context: Context) {
