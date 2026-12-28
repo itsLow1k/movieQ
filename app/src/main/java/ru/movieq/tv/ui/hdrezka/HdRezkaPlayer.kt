@@ -5,6 +5,14 @@ import ru.movieq.tv.FailureKind
 import ru.movieq.tv.Metrics
 import ru.movieq.tv.Metric
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.activity.compose.LocalActivity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import ru.movieq.tv.ui.common.touchDevice
 import android.content.res.ColorStateList
 import android.os.SystemClock
 import android.text.format.DateUtils
@@ -153,6 +161,28 @@ internal fun HdRezkaPlaybackScreen(
     switchTimeoutMs: Long = 20_000L, onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val activity = if (touchDevice()) LocalActivity.current else null
+    val fullscreen = activity != null && LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    if (activity != null) {
+        DisposableEffect(activity) {
+            val original = activity.requestedOrientation
+            onDispose { activity.requestedOrientation = original }
+        }
+        if (fullscreen) DisposableEffect(activity) {
+            val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            val behavior = bars.systemBarsBehavior
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose {
+                bars.show(WindowInsetsCompat.Type.systemBars())
+                bars.systemBarsBehavior = behavior
+            }
+        }
+    }
+    fun setFullscreen(enabled: Boolean) {
+        activity?.requestedOrientation = if (enabled) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
     val back = remember { FocusRequester() }
     // ExoPlayer and the stream lookup deadline use the main looper even when UI frames are paused.
     val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
@@ -207,7 +237,9 @@ internal fun HdRezkaPlaybackScreen(
         }
     }
     BackHandler {
-        if (controls.visible) {
+        if (fullscreen && !controls.settingsOpen && !failed) {
+            setFullscreen(false)
+        } else if (controls.visible) {
             if (controls.volumeEditing || controls.seekTarget != null) controls.back() else controls.dismiss()
             exitRequestedAt = null
         } else if (!confirmExit || exitRequestedAt?.let { SystemClock.elapsedRealtime() - it < 2_500 } == true) {
@@ -441,7 +473,7 @@ internal fun HdRezkaPlaybackScreen(
         if (currentPlayback.loadPrevious != null) put(PlaybackCommand.PREVIOUS) { switchEpisode(PlaybackCommand.PREVIOUS) }
         if (currentPlayback.loadNext != null) put(PlaybackCommand.NEXT) { switchEpisode(PlaybackCommand.NEXT) }
     }
-    val adjustments = if (controls.settingsOpen) {
+    val settings = if (controls.settingsOpen) {
         listOf(
             PlaybackAdjustment("Масштаб", listOf("Вписать", "Заполнить"), if (zoom) 1 else 0) { zoom = it == 1 },
             PlaybackAdjustment("Подтверждать выход из плеера", listOf("Выкл.", "Вкл."), if (confirmExit) 1 else 0) {
@@ -453,7 +485,8 @@ internal fun HdRezkaPlaybackScreen(
                 playbackPreferences.showHdRezkaVolume = it == 1
             }
         )
-    } else buildList {
+    } else emptyList()
+    val playbackOptions = buildList {
         val translations = currentPlayback.translations
         val qualities = stream.qualities
         add(PlaybackAdjustment("Озвучка", translations.map { if (it.requiresPremium) "${it.title} · Премиум" else it.title },
@@ -475,6 +508,11 @@ internal fun HdRezkaPlaybackScreen(
             player.setPlaybackSpeed(speeds[it])
         })
     }
+    val adjustments = when {
+        !controls.settingsOpen -> playbackOptions
+        activity != null -> settings + playbackOptions
+        else -> settings
+    }
     LaunchedEffect(controls.pending, changingStream) {
         if (controls.pending != null && !changingStream) {
             delay(450)
@@ -494,7 +532,13 @@ internal fun HdRezkaPlaybackScreen(
             factory = {
                 HdRezkaVideoView(it).apply {
                     this.player = player
-                    setOnClickListener { if (controls.visible) controls.back() else controls.open() }
+                    setOnClickListener {
+                        when {
+                            !controls.visible -> controls.open()
+                            activity != null && !controls.settingsOpen -> controls.dismiss()
+                            else -> controls.back()
+                        }
+                    }
                     requestFocus()
                 }
             },
@@ -529,6 +573,8 @@ internal fun HdRezkaPlaybackScreen(
                 controls, player, adjustments,
                 changingStream = changingStream,
                 episodeActions = episodeActions,
+                fullscreen = if (activity != null) fullscreen else null,
+                onFullscreenChange = ::setFullscreen,
                 status = when {
                     loadingTranslation != null -> "Загружаем озвучку «${selectedTranslation.title}»…"
                     loadingEpisode == PlaybackCommand.PREVIOUS -> "Загружаем предыдущую серию…"

@@ -11,6 +11,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
+import ru.movieq.tv.ui.hdrezka.PlaybackCommand
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
@@ -68,6 +71,48 @@ import ru.movieq.tv.ui.hdrezka.PlaybackAdjustment
 @OptIn(UnstableApi::class)
 class HdRezkaPlaybackUiTest {
     @get:Rule val compose = createAndroidComposeRule<OfflineSearchDebugActivity>()
+
+    @Test fun phoneControlsFitBothOrientationsWithVolumeAndEpisodes() {
+        val activity = compose.activity
+        compose.runOnUiThread {
+            activity.setContent {
+                var fullscreen by remember { mutableStateOf(false) }
+                val player = remember {
+                    ExoPlayer.Builder(activity).setMediaSourceFactory(DefaultMediaSourceFactory(
+                        DataSource.Factory { ByteArrayDataSource(wave()) })).build().apply {
+                        setMediaItem(androidx.media3.common.MediaItem.fromUri("https://fixture.example/phone.wav"))
+                        prepare()
+                    }
+                }
+                DisposableEffect(player) { onDispose { player.release() } }
+                val controls = remember { HdRezkaRemoteControls(player, 100, true) {}.apply { open() } }
+                val size = if (fullscreen) Modifier.size(568.dp, 280.dp) else Modifier.size(320.dp, 520.dp)
+                Box(Modifier.fillMaxSize()) {
+                    HdRezkaPlaybackOverlay("Очень длинное название сериала · Сезон 1 · Серия 3",
+                        "Оригинал · 1080p", controls, player,
+                        List(5) { PlaybackAdjustment("Параметр $it", listOf("Вписать", "Заполнить"), 0) {} },
+                        false, mapOf(PlaybackCommand.PREVIOUS to {}, PlaybackCommand.NEXT to {}),
+                        null, size.background(Color.Black), fullscreen) { fullscreen = it }
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onNodeWithTag("hdrezka-playback-timeline").isDisplayed() }
+        for (label in listOf("На весь экран", "Выйти из полноэкранного режима")) {
+            val button = compose.onNodeWithContentDescription(label).assertIsDisplayed().assertWidthIsEqualTo(48.dp)
+            val gear = compose.onNodeWithTag("hdrezka-transport-settings").assertIsDisplayed()
+            assertEquals(gear.getUnclippedBoundsInRoot().right, button.getUnclippedBoundsInRoot().left)
+            for (name in listOf("previous", "rewind", "toggle", "forward", "next")) {
+                compose.onNodeWithTag("hdrezka-transport-$name").assertIsDisplayed().assertWidthIsEqualTo(48.dp)
+            }
+            compose.onNodeWithContentDescription("Прибавить громкость").assertIsDisplayed()
+            compose.onNodeWithTag("hdrezka-playback-timeline").assertIsDisplayed()
+            compose.onNodeWithTag("hdrezka-adjustments").assertDoesNotExist()
+            gear.performClick()
+            compose.onNodeWithText("Готово").assertIsDisplayed().performClick()
+            button.performClick()
+        }
+        compose.onNodeWithContentDescription("На весь экран").assertIsDisplayed()
+    }
 
     @androidx.test.filters.SdkSuppress(minSdkVersion = 26)
     @Test fun settingsKeepTheVideoVisibleThroughThePanel() {

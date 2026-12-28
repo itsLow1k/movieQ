@@ -1,11 +1,8 @@
 package ru.movieq.tv.ui.hdrezka
 
-import ru.movieq.tv.ui.common.phonePortrait
-import ru.movieq.tv.ui.common.touchDevice
 import ru.movieq.tv.ui.common.touchInsets
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import ru.movieq.tv.ui.common.phoneScroll
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.LinearEasing
@@ -340,6 +337,7 @@ internal class HdRezkaRemoteControls(
     }
 
     fun changeVolume(direction: Int) {
+        actionCount++
         val next = (volumePercent + direction * VOLUME_STEP_PERCENT).coerceIn(0, 100)
         if (next == volumePercent) return
         player.volume = next / 100f
@@ -374,7 +372,8 @@ internal class HdRezkaRemoteControls(
 internal fun HdRezkaPlaybackOverlay(
     title: String, currentStream: String, controls: HdRezkaRemoteControls, player: Player,
     adjustments: List<PlaybackAdjustment>, changingStream: Boolean, episodeActions: Map<PlaybackCommand, () -> Unit>,
-    status: String?, modifier: Modifier = Modifier
+    status: String?, modifier: Modifier = Modifier,
+    fullscreen: Boolean? = null, onFullscreenChange: (Boolean) -> Unit = {}
 ) {
     var position by remember(player) { mutableLongStateOf(player.currentPosition) }
     var duration by remember(player) { mutableLongStateOf(player.duration) }
@@ -396,25 +395,45 @@ internal fun HdRezkaPlaybackOverlay(
         }
     }
     val target = controls.seekTarget
-    val transportFocused = controls.row == TRANSPORT
-    val timelineFocused = controls.row == TIMELINE
+    val touch = fullscreen != null
+    val transportFocused = !touch && controls.row == TRANSPORT
+    val timelineFocused = !touch && controls.row == TIMELINE
     val accent = TvScreenColors.accent
     val secondary = TvScreenColors.secondaryText
-    val touch = touchDevice()
-    val portrait = phonePortrait()
-    val adjustmentsVisible = controls.row >= 0 || portrait
+    val adjustmentsVisible = !touch && controls.row >= 0
     val gradientMidpoint = TvScreenColors.background.copy(alpha = if (adjustmentsVisible) .38f else .60f)
     val gradientBottom = if (adjustmentsVisible) TvScreenColors.background.copy(alpha = .55f) else TvScreenColors.videoPanel
     Box(modifier.touchInsets().testTag("hdrezka-playback-overlay")) {
+        if (!controls.settingsOpen && fullscreen != null) {
+            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(
+                listOf(TvScreenColors.videoPanel, Color.Transparent)
+            )).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        TrackText(title, 17, weight = FontWeight.SemiBold)
+                        TrackText(currentStream, 13, color = secondary)
+                    }
+                    Box(Modifier.size(48.dp).testTag("hdrezka-transport-settings")
+                        .semantics { contentDescription = "Настройки" }
+                        .clickable(enabled = !changingStream, role = Role.Button) {
+                            controls.activate(PlaybackCommand.SETTINGS, changingStream, episodeActions)
+                        }, contentAlignment = Alignment.Center) {
+                        TransportIcon(PlaybackCommand.SETTINGS, playing, Color.White)
+                    }
+                    FullscreenButton(fullscreen) { onFullscreenChange(!fullscreen) }
+                }
+                status?.let { TrackText(it, 14, color = accent, lines = 2) }
+            }
+        }
         if (!controls.settingsOpen) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(
                 Brush.verticalGradient(
                     0f to Color.Transparent, .27f to gradientMidpoint, 1f to gradientBottom
                 )
-            ).padding(horizontal = if (touch) 12.dp else 36.dp).padding(top = 27.dp, bottom = 21.dp),
+            ).padding(horizontal = if (touch) 12.dp else 36.dp).padding(top = if (touch) 12.dp else 27.dp, bottom = if (touch) 6.dp else 21.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            if (!touch) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 TrackText(title, 22, Modifier.weight(1.6f), weight = FontWeight.SemiBold)
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
@@ -424,24 +443,13 @@ internal fun HdRezkaPlaybackOverlay(
             val commands = controls.availableCommands(episodeActions)
             val focusedCommand = controls.command.takeIf { it in commands } ?: PlaybackCommand.TOGGLE
             Row(
-                Modifier.fillMaxWidth().phoneScroll().padding(vertical = 4.dp).testTag("hdrezka-transport"),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                Modifier.fillMaxWidth().padding(vertical = if (touch) 0.dp else 4.dp).testTag("hdrezka-transport"),
+                horizontalArrangement = if (touch) Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                    else Arrangement.spacedBy(14.dp)
             ) {
                 commands.forEach { action ->
                     val volume = action == PlaybackCommand.VOLUME
-                    if (volume && portrait) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            for (step in listOf(-1, 1)) {
-                                if (step == 1) VolumeIndicator(controls.volumePercent, Color.White)
-                                Box(Modifier.size(44.dp).clickable(enabled = controls.canChangeVolume) {
-                                    controls.changeVolume(step)
-                                }, contentAlignment = Alignment.Center) {
-                                    TrackText(if (step < 0) "−" else "+", 22, color = Color.White)
-                                }
-                            }
-                        }
-                        return@forEach
-                    }
+                    if (touch && (volume || action == PlaybackCommand.SETTINGS)) return@forEach
                     if (volume || (action == PlaybackCommand.SETTINGS && !controls.showVolume)) Spacer(Modifier.weight(1f))
                     val focused = transportFocused && action == focusedCommand
                     val editing = volume && controls.volumeEditing
@@ -459,8 +467,9 @@ internal fun HdRezkaPlaybackOverlay(
                         action == PlaybackCommand.TOGGLE -> accent
                         else -> TvScreenColors.text
                     }
+                    val buttonSize = if (touch) 48.dp else 44.dp
                     Box(
-                        Modifier.size(width = if (volume) 120.dp else 44.dp, height = 44.dp)
+                        Modifier.size(width = if (volume) 120.dp else buttonSize, height = buttonSize)
                             .testTag("hdrezka-transport-${action.name.lowercase()}")
                             .semantics {
                                 selected = focused
@@ -477,6 +486,15 @@ internal fun HdRezkaPlaybackOverlay(
                         if (volume) VolumeIndicator(controls.volumePercent, foreground)
                         else TransportIcon(action, playing, foreground)
                     }
+                }
+            }
+            if (touch && (controls.showVolume || duration > 0)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (duration > 0) {
+                        TrackText("${playbackTime(target ?: position)} / ${playbackTime(duration)}", 13,
+                            Modifier.weight(1f), color = Color.White)
+                    }
+                    if (controls.showVolume) TouchVolume(controls)
                 }
             }
             if (duration > 0) {
@@ -520,7 +538,7 @@ internal fun HdRezkaPlaybackOverlay(
                         drawCircle(accent, 4.dp.toPx(), cursor)
                     }
                 }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                if (!touch) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TrackText("${playbackTime(target ?: position)} / ${playbackTime(duration)}", 15,
                         color = if (target != null) accent else Color.White, weight = FontWeight.Medium,
@@ -536,12 +554,12 @@ internal fun HdRezkaPlaybackOverlay(
                         transportFocused -> "OK ${focusedCommand.label(playing)}   ↓ Шкала"
                         else -> "← → Перемотка   ↑ Управление   ↓ Настройки"
                     }
-                    if (!touch) TrackText(hint, 13, color = secondary)
+                    TrackText(hint, 13, color = secondary)
                 }
             }
-            if (adjustmentsVisible) PlaybackAdjustmentRows(adjustments, controls, secondary, enabled = !changingStream)
+            if (adjustmentsVisible) PlaybackAdjustmentRows(adjustments, controls, secondary, enabled = !changingStream, touch = touch)
         }
-        if (!controls.settingsOpen && status != null) {
+        if (!touch && !controls.settingsOpen && status != null) {
             TrackText(status, 14,
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp)
                     .background(TvScreenColors.scrim, RoundedCornerShape(8.dp))
@@ -551,15 +569,50 @@ internal fun HdRezkaPlaybackOverlay(
         }
         if (controls.settingsOpen) {
             Column(
-                Modifier.align(Alignment.CenterEnd).padding(horizontal = TvLayout.screenHorizontal).width(340.dp)
-                    .tvPanel(TvScreenColors.videoPanel).padding(TvLayout.panelPadding).testTag("hdrezka-side-settings"),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                Modifier.align(Alignment.CenterEnd).padding(horizontal = if (touch) 8.dp else TvLayout.screenHorizontal).width(340.dp)
+                    .tvPanel(TvScreenColors.videoPanel).padding(if (touch) 12.dp else TvLayout.panelPadding).testTag("hdrezka-side-settings"),
+                verticalArrangement = Arrangement.spacedBy(if (touch) 4.dp else 18.dp)
             ) {
-                TrackText("Настройки", 22, weight = FontWeight.SemiBold)
-                PlaybackAdjustmentRows(adjustments, controls, secondary, enabled = !changingStream)
-                if (touch) TrackText("Готово", 16, Modifier.clickable { controls.back() }.padding(10.dp), color = accent)
-                else TrackText("↑↓  Выбор   ·   ←→ или OK  Изменить", 13, color = secondary, lines = 2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TrackText("Настройки", 22, Modifier.weight(1f), weight = FontWeight.SemiBold)
+                    if (touch) TrackText("Готово", 16, Modifier.clickable { controls.back() }.padding(12.dp), color = accent)
+                }
+                PlaybackAdjustmentRows(adjustments, controls, secondary, enabled = !changingStream, touch = touch)
+                if (!touch) TrackText("↑↓  Выбор   ·   ←→ или OK  Изменить", 13, color = secondary, lines = 2)
                 status?.let { TrackText(it, 14, color = accent, lines = 2) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenButton(fullscreen: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).testTag("hdrezka-fullscreen")
+        .semantics { contentDescription = if (fullscreen) "Выйти из полноэкранного режима" else "На весь экран" }
+        .clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(24.dp)) {
+            val unit = size.width / 24f
+            for (x in listOf(-1, 1)) for (y in listOf(-1, 1)) {
+                val corner = center + Offset(x * unit, y * unit) * (if (fullscreen) 3f else 9f)
+                val arm = unit * (if (fullscreen) 6f else -6f)
+                drawLine(Color.White, corner, corner + Offset(x * arm, 0f), 2 * unit, StrokeCap.Square)
+                drawLine(Color.White, corner, corner + Offset(0f, y * arm), 2 * unit, StrokeCap.Square)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchVolume(controls: HdRezkaRemoteControls) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        for (step in listOf(-1, 1)) {
+            if (step == 1) TrackText("${controls.volumePercent}%", 13, color = Color.White)
+            Box(Modifier.size(48.dp).semantics {
+                contentDescription = if (step < 0) "Убавить громкость" else "Прибавить громкость"
+            }.clickable(enabled = controls.canChangeVolume, role = Role.Button) {
+                controls.changeVolume(step)
+            }, contentAlignment = Alignment.Center) {
+                TrackText(if (step < 0) "−" else "+", 22, color = Color.White)
             }
         }
     }
@@ -652,7 +705,7 @@ private fun TransportIcon(action: PlaybackCommand, playing: Boolean, color: Colo
 
 @Composable
 private fun PlaybackAdjustmentRows(
-    adjustments: List<PlaybackAdjustment>, controls: HdRezkaRemoteControls, secondary: Color, enabled: Boolean
+    adjustments: List<PlaybackAdjustment>, controls: HdRezkaRemoteControls, secondary: Color, enabled: Boolean, touch: Boolean
 ) {
     val list = rememberLazyListState()
     LaunchedEffect(controls.row, adjustments.size) {
@@ -668,16 +721,17 @@ private fun PlaybackAdjustmentRows(
         state = list, verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         itemsIndexed(adjustments, key = { _, value -> value.label }) { index, item ->
-            val focused = index == controls.row
+            val focused = !touch && index == controls.row
             val choice = controls.pending?.takeIf { it.first == item.label }?.second ?: item.current
             val toggle = if (item.toggle) {
                 Modifier.focusProperties { canFocus = false }
                     .toggleable(choice == 1, enabled = enabled, role = Role.Switch) { item.apply(if (it) 1 else 0) }
-            } else if (touchDevice() && item.values.size > 1) {
+            } else if (touch && item.values.size > 1) {
                 Modifier.clickable(enabled = enabled) { item.apply((choice + 1) % item.values.size) }
             } else Modifier
             Row(
                 Modifier.fillMaxWidth().semantics(mergeDescendants = true) { selected = focused }
+                    .heightIn(min = if (touch) 48.dp else 0.dp)
                     .testTag("hdrezka-player-row")
                     .tvRow(
                         focused,
@@ -689,7 +743,7 @@ private fun PlaybackAdjustmentRows(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 TrackText(
-                    item.label, 15, Modifier.weight(if (controls.settingsOpen) 2f else 1f),
+                    item.label, 15, Modifier.weight(if (controls.settingsOpen && !touch) 2f else 1f),
                     color = if (focused) TvScreenColors.onFocus else secondary, lines = if (controls.settingsOpen) 2 else 1
                 )
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
