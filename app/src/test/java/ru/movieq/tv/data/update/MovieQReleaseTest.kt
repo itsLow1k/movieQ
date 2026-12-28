@@ -1,6 +1,7 @@
 package ru.movieq.tv.data.update
 
 import kotlinx.coroutines.runBlocking
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -10,6 +11,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MovieQReleaseTest {
+    @Test fun copyReportsBytesAndVerifiesTheExactFile() {
+        val input = Buffer().write(ByteArray(32768))
+        val asset = requireNotNull(MovieQRelease.selectAsset(release("2.0.0"), "1.0.0"))
+            .copy(size = input.size, sha256 = input.sha256().hex())
+        val progress = mutableListOf<MovieQRelease.Progress>()
+        val output = Buffer()
+        MovieQRelease.copyApk(input.clone(), output, asset) { progress.add(it) }
+        assertEquals(input, output)
+        val bytes = progress.filterIsInstance<MovieQRelease.Progress.Downloading>().map { it.bytes }
+        assertEquals(0L, bytes.first())
+        assertTrue(bytes.size > 2 && bytes.zipWithNext().all { (a, b) -> a < b })
+        assertEquals(asset.size, bytes.last())
+        assertEquals(MovieQRelease.Progress.Verifying, progress.last())
+        assertThrows(IllegalStateException::class.java) {
+            MovieQRelease.copyApk(input.clone(), Buffer(), asset.copy(sha256 = "bad")) {}
+        }
+        assertThrows(IllegalStateException::class.java) {
+            MovieQRelease.copyApk(input.clone().writeByte(1), Buffer(), asset) {}
+        }
+        assertThrows(java.io.EOFException::class.java) {
+            MovieQRelease.copyApk(Buffer(), Buffer(), asset) {}
+        }
+    }
+
     @Test fun comparesVersionComponentsAsNumbers() {
         val release = release("1.10.0")
         val update = MovieQRelease.selectAsset(release, "1.9.9-debug")

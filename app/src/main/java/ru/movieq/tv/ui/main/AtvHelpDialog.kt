@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.touchDevice
+import ru.movieq.tv.ui.common.NavigationPanels
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -115,7 +117,6 @@ internal fun AtvHelpDialog(selectedTopic: Int, onSelectTopic: (Int) -> Unit, onD
     val answerFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
     val scrollStates = remember { helpTopics.map { ScrollState(0) } }
-    val topicScroll = remember { ScrollState(0) }
     val scope = rememberCoroutineScope()
     val scrollStep = with(LocalDensity.current) { 120.dp.roundToPx() }
     var readingFocused by remember { mutableStateOf(false) }
@@ -126,9 +127,7 @@ internal fun AtvHelpDialog(selectedTopic: Int, onSelectTopic: (Int) -> Unit, onD
         Column(Modifier.tvScreen(), verticalArrangement = Arrangement.spacedBy(TvLayout.screenGap)) {
             TvScreenHeader("Справка", "Закрыть", Modifier.focusRequester(closeFocus)
                 .focusProperties { down = topics[selectedTopic]; left = topics[selectedTopic] }, onClose = onDismiss)
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(TvLayout.columnGap)) {
-                Column(Modifier.width(TvLayout.navigationWidth).fillMaxHeight().verticalScroll(topicScroll),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            NavigationPanels(Modifier.weight(1f), tabs = {
                     helpTopics.forEachIndexed { index, item ->
                         TvScreenButton(item.title, Modifier.fillMaxWidth().height(TvLayout.navigationRowHeight).focusRequester(topics[index])
                             .onFocusChanged { if (it.isFocused) onSelectTopic(index) }
@@ -141,8 +140,8 @@ internal fun AtvHelpDialog(selectedTopic: Int, onSelectTopic: (Int) -> Unit, onD
                             answerFocus.requestFocus()
                         }
                     }
-                }
-                Column(Modifier.weight(1f).fillMaxHeight().focusRequester(answerFocus)
+                }) { panel ->
+                Column(panel.fillMaxHeight().focusRequester(answerFocus)
                     .onFocusChanged { readingFocused = it.isFocused }
                     .tvPanel(focused = readingFocused)
                     .onPreviewKeyEvent {
@@ -176,7 +175,7 @@ internal fun AtvHelpDialog(selectedTopic: Int, onSelectTopic: (Int) -> Unit, onD
                         scroll.maxValue in 1 until Int.MAX_VALUE -> "↑↓ Прокрутка · ← К темам"
                         else -> "← К темам"
                     }
-                    TvScreenLabel(hint, 15, TvScreenColors.accent)
+                    if (!touchDevice()) TvScreenLabel(hint, 15, TvScreenColors.accent)
                 }
             }
         }

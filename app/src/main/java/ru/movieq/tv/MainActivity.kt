@@ -1,5 +1,7 @@
 package ru.movieq.tv
 
+import ru.movieq.tv.ui.common.isTouchDevice
+import ru.movieq.tv.ui.common.touchInsets
 import ru.movieq.tv.Metrics
 import android.Manifest
 import android.content.Intent
@@ -313,7 +315,11 @@ open class MainActivity : ComponentActivity(),
     private fun setupWindow() {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        if (isTouchDevice()) {
+            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        } else {
+            WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun createDependencies() {
@@ -341,7 +347,7 @@ open class MainActivity : ComponentActivity(),
         mainScreenView = MainScreenView(this, viewModel.authState, viewModel.searchState, viewModel.torrServerState, this)
         val mainView = mainScreenView.build()
         setContent {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().touchInsets()) {
                 AndroidView(factory = { mainView }, modifier = Modifier.fillMaxSize())
                 val item = viewModel.cardItem
                 if (item != null && !preparingCard) {

@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.DetailPanels
 import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -141,8 +142,8 @@ internal fun JacRedServersDialog(
     }
 
     SourceManagerWindow("Серверы JacRed", onDismiss = { if (!saving) onDismiss() }) {
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(TvLayout.columnGap)) {
-            Column(Modifier.weight(1.5f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        DetailPanels(Modifier.weight(1f), TvLayout.columnGap) { main, side ->
+            Column(main.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (profiles.isEmpty()) {
                     Label("Серверов пока нет", 20)
                     Label("Добавьте адрес, чтобы начать поиск.", 17)
@@ -166,7 +167,7 @@ internal fun JacRedServersDialog(
                 }
             }
             JacRedTrackerPanel(focusedProfile, revision, loadTrackers,
-                Modifier.weight(1f).fillMaxHeight().focusRequester(panelFocus)
+                side.focusRequester(panelFocus)
                     .focusProperties { left = focusedProfile?.let { deleteFocus[it.url] } ?: addFocus })
             }
             error?.let { Label(it, 14) }

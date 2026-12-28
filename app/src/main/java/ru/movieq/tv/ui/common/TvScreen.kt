@@ -38,7 +38,8 @@ import ru.movieq.tv.ui.theme.TvScreenColors
 internal fun Modifier.tvScreen(newYear: Boolean = newYearThemeEnabled()) = fillMaxSize()
     .background(TvScreenColors.screenBackdrop)
     .newYearTrim(newYear)
-    .padding(horizontal = TvLayout.screenHorizontal, vertical = TvLayout.screenVertical)
+    .padding(horizontal = if (phonePortrait()) 12.dp else TvLayout.screenHorizontal,
+        vertical = if (phonePortrait()) 12.dp else TvLayout.screenVertical)
 
 @Composable
 internal fun TvSwitchIndicator(checked: Boolean, focused: Boolean) {
@@ -68,7 +69,7 @@ internal fun TvScreenHeader(
     onClose: () -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TvScreenLabel(title, 36, TvScreenColors.text, Modifier.weight(1f), weight = FontWeight.SemiBold)
+        TvScreenLabel(title, if (phonePortrait()) 24 else 36, TvScreenColors.text, Modifier.weight(1f), weight = FontWeight.SemiBold)
         TvButtonSurface(closeModifier.width(108.dp).height(46.dp), outlined = true, onClick = onClose) { ink, _ ->
             TvScreenLabel(closeLabel, 17, ink, weight = FontWeight.Medium)
         }
@@ -90,12 +91,12 @@ internal fun TvScreenButton(
         primary = primary,
         selected = sectionSelected,
         idleSurface = if (sectionSelected == false) TvScreenColors.navigation else TvScreenColors.button,
-        padding = PaddingValues(horizontal = 16.dp),
+        padding = PaddingValues(horizontal = if (phonePortrait()) 10.dp else 16.dp),
         arrangement = if (sectionSelected == null) Arrangement.Center else Arrangement.Start,
         onClick = onClick
     ) { foreground, focused ->
         val weight = if (primary || focused || sectionSelected == true) FontWeight.SemiBold else FontWeight.Medium
-        val labelSize = if (primary) 18 else 17
+        val labelSize = if (phonePortrait()) 15 else if (primary) 18 else 17
         if (caption == null && !showDisclosure) {
             TvScreenLabel(text, labelSize, foreground, maxLines = 1, weight = weight)
         } else {

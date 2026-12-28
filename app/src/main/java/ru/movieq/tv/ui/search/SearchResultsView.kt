@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.search
 
+import ru.movieq.tv.ui.common.phoneScroll
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.touchDevice
 import android.app.Activity
 import android.view.View
 import android.view.ViewGroup
@@ -400,15 +403,15 @@ class SearchResultsView(
                         SearchResultsLabel(if (error == null) shownText else "Не удалось выполнить поиск", 15,
                             color(AppColors.TEXT_SECONDARY), maxLines = 1)
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    Row(Modifier.fillMaxWidth().phoneScroll(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                        Row(if (phonePortrait()) Modifier else Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (error == null && items.isNotEmpty()) {
                                 SearchResultsButton(
                                     "Озвучка: ${currentVoiceOverFilter ?: "Все"}",
                                     Modifier
-                                        .widthIn(max = 216.dp).weight(1.25f, fill = false)
+                                        .widthIn(max = 216.dp).then(if (phonePortrait()) Modifier else Modifier.weight(1.25f, fill = false))
                                         .height(44.dp)
                                         .focusRequester(voiceOverButtonFocusRequester)
                                         .onFocusChanged { if (it.isFocused) dismissMenusOnContentFocus(voiceOverButtonFocusRequester) }
@@ -425,7 +428,7 @@ class SearchResultsView(
                                 SearchResultsButton(
                                     "Сортировка: ${sortModeLabel(currentSortMode)}",
                                     Modifier
-                                        .widthIn(max = 214.dp).weight(1.2f, fill = false)
+                                        .widthIn(max = 214.dp).then(if (phonePortrait()) Modifier else Modifier.weight(1.2f, fill = false))
                                         .height(44.dp)
                                         .onGloballyPositioned { sortMenuStartPx = it.positionInParent().x.toInt() }
                                         .focusRequester(sortButtonFocusRequester)
@@ -445,12 +448,12 @@ class SearchResultsView(
                                     sortMenuOpen = false; voiceOverMenuOpen = false; filtersOpen = true
                                 }
                             } else {
-                                SearchResultsButton("Повторить поиск", Modifier.weight(1f, fill = false).widthIn(max = 180.dp).height(44.dp)
+                                SearchResultsButton("Повторить поиск", (if (phonePortrait()) Modifier else Modifier.weight(1f, fill = false)).widthIn(max = 180.dp).height(44.dp)
                                     .focusRequester(retryButtonFocusRequester)
                                     .focusProperties { up = FocusRequester.Cancel; right = editButtonFocusRequester }) {
                                     callback.onRetrySearchRequested(query)
                                 }
-                                SearchResultsButton("Изменить запрос", Modifier.weight(1f, fill = false).widthIn(max = 180.dp).height(44.dp)
+                                SearchResultsButton("Изменить запрос", (if (phonePortrait()) Modifier else Modifier.weight(1f, fill = false)).widthIn(max = 180.dp).height(44.dp)
                                     .focusRequester(editButtonFocusRequester)
                                     .focusProperties { up = FocusRequester.Cancel; left = retryButtonFocusRequester; right = closeButtonFocusRequester },
                                     onClick = callback::onCloseRequested)
@@ -523,7 +526,7 @@ class SearchResultsView(
                     }
                 }
                 if (error == null && items.isNotEmpty()) {
-                    SearchResultsLabel("Удерживайте OK для избранного", 13, color(AppColors.TEXT_SECONDARY), modifier = Modifier.padding(top = 8.dp))
+                    if (!touchDevice()) SearchResultsLabel("Удерживайте OK для избранного", 13, color(AppColors.TEXT_SECONDARY), modifier = Modifier.padding(top = 8.dp))
                 }
             }
             if (voiceOverMenuOpen) {
@@ -541,7 +544,7 @@ class SearchResultsView(
             }
             if (sortMenuOpen) {
                 SearchSortMenu(
-                    Modifier.align(Alignment.TopStart).padding(top = menuTop, start = sortMenuStart),
+                    Modifier.align(Alignment.TopStart).padding(top = menuTop, start = if (phonePortrait()) 0.dp else sortMenuStart),
                     currentSortMode, sortButtonFocusRequester, sortOptionFocusRequesters,
                     onClose = ::closeSortMenu, onSelect = ::applySort
                 )

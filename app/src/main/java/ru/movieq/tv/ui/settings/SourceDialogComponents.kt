@@ -1,5 +1,10 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.touchInsets
+import ru.movieq.tv.ui.common.phonePortrait
+import androidx.compose.foundation.layout.fillMaxHeight
+import ru.movieq.tv.ui.common.touchDevice
+import ru.movieq.tv.ui.common.phoneScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -58,6 +63,7 @@ import ru.movieq.tv.ui.theme.tvRow
 
 @Composable
 internal fun SourceDialogFocus(target: FocusRequester, revision: Int = 0) {
+    if (touchDevice()) return
     val windowInfo = LocalWindowInfo.current
     val inputMode = LocalInputModeManager.current
     LaunchedEffect(target, revision, windowInfo) {
@@ -73,7 +79,7 @@ internal fun SourceDialogFocus(target: FocusRequester, revision: Int = 0) {
 @Composable
 internal fun SourceManagerWindow(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxWidth(.92f).height(480.dp).testTag("source-manager-window")
+        Column(Modifier.fillMaxWidth(.92f).then(if (phonePortrait()) Modifier.fillMaxHeight(.9f) else Modifier.height(480.dp)).testTag("source-manager-window")
             .tvDialogPanel().padding(TvLayout.panelPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TvScreenLabel(title, 26, Color(AppColors.TEXT_PRIMARY), weight = FontWeight.SemiBold)
             content()
@@ -88,7 +94,7 @@ internal fun SourceManagerActions(addLabel: String, addFocus: FocusRequester, so
     val addresses = directory[source].orEmpty()
     var picker by remember { mutableStateOf<ChoiceRequest?>(null) }
     picker?.let { request -> SettingsChoiceDialog(request) { picker = null } }
-    Row(Modifier.fillMaxWidth().testTag("source-manager-actions"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth().phoneScroll().testTag("source-manager-actions"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         TvScreenButton(addLabel, Modifier.width(190.dp).height(48.dp).focusRequester(addFocus), primary = true) { onAdd("") }
         if (addresses.isNotEmpty()) {
             TvScreenButton("Список movieQ", Modifier.height(48.dp)) {
@@ -104,10 +110,15 @@ internal fun SourceManagerActions(addLabel: String, addFocus: FocusRequester, so
 
 @Composable
 internal fun SourceEditorWindow(title: String, description: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth(.78f).heightIn(max = 470.dp).verticalScroll(rememberScrollState()).testTag("source-editor-window")
-            .tvDialogPanel().padding(TvLayout.panelPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TvScreenLabel(title, 26, Color(AppColors.TEXT_PRIMARY), weight = FontWeight.SemiBold)
+    val phone = phonePortrait()
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = !touchDevice()
+    )) {
+        Column(Modifier.touchInsets().widthIn(max = 640.dp).fillMaxWidth(if (phone) .96f else .78f)
+            .heightIn(max = 470.dp).verticalScroll(rememberScrollState()).testTag("source-editor-window")
+            .tvDialogPanel().padding(if (phone) 14.dp else TvLayout.panelPadding),
+            verticalArrangement = Arrangement.spacedBy(if (phone) 8.dp else 12.dp)) {
+            TvScreenLabel(title, if (phone) 20 else 26, Color(AppColors.TEXT_PRIMARY), weight = FontWeight.SemiBold)
             if (description.isNotBlank()) SettingsText(description)
             content()
         }
@@ -166,7 +177,7 @@ internal fun SourceEditorField(
     val keyboardOptions = KeyboardOptions(
         keyboardType = if (obfuscation == null) KeyboardType.Uri else KeyboardType.Password,
         imeAction = ImeAction.Done,
-        showKeyboardOnFocus = inputStarted
+        showKeyboardOnFocus = touchDevice() || inputStarted
     )
     SourceDialogLabel(label, 15)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -187,10 +198,10 @@ internal fun SourceEditorField(
 @Composable
 internal fun SourceEditorActions(saveLabel: String, saveFocus: FocusRequester, onSave: () -> Unit,
     onCancel: () -> Unit) {
-    Row(Modifier.fillMaxWidth().testTag("source-editor-actions"),
+    Row(Modifier.fillMaxWidth().phoneScroll().testTag("source-editor-actions"),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-        TvScreenButton("Назад", Modifier.width(116.dp).height(48.dp), onClick = onCancel)
-        TvScreenButton(saveLabel, Modifier.widthIn(min = 200.dp).height(48.dp).focusRequester(saveFocus),
+        TvScreenButton("Назад", Modifier.width(if (phonePortrait()) 80.dp else 116.dp).height(48.dp), onClick = onCancel)
+        TvScreenButton(saveLabel, Modifier.widthIn(min = if (phonePortrait()) 120.dp else 200.dp).height(48.dp).focusRequester(saveFocus),
             primary = true, onClick = onSave)
     }
 }
@@ -200,13 +211,13 @@ internal fun SourceDeleteWindow(title: String, address: String, description: Str
     deleteLabel: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
     val cancel = remember(address) { FocusRequester() }
     Dialog(onDismissRequest = { if (!saving) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(.78f).testTag("source-delete-window")
+        Column(Modifier.widthIn(max = 620.dp).fillMaxWidth(if (phonePortrait()) .96f else .78f).testTag("source-delete-window")
             .tvDialogPanel().padding(TvLayout.panelPadding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             SourceDialogLabel(title, 24)
             SourceDialogLabel(address, 18)
             SourceDialogLabel(description, 17)
             note?.let { SourceDialogLabel(it, 14) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().phoneScroll(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvScreenButton("Назад", Modifier.width(128.dp).height(50.dp).focusRequester(cancel)) { if (!saving) onDismiss() }
                 TvScreenButton(if (saving) "Удаляем…" else deleteLabel, Modifier.width(200.dp).height(50.dp)) { if (!saving) onDelete() }
             }
@@ -267,9 +278,9 @@ internal fun SourceDetailsPanel(title: String, address: String, modifier: Modifi
         SourceDialogLabel(address.removePrefix("https://").ifBlank { "Выберите адрес" }, 16)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
         if (onOpenSite == null) {
-            SourceDialogLabel("↑↓ — прокрутить · ← — к адресам", 14)
+            if (!touchDevice()) SourceDialogLabel("↑↓ — прокрутить · ← — к адресам", 14)
         } else {
-            TvScreenLabel(openSiteHint, 15, TvScreenColors.accent, weight = FontWeight.SemiBold)
+            TvScreenLabel(if (touchDevice()) openSiteLabel else openSiteHint, 15, TvScreenColors.accent, weight = FontWeight.SemiBold)
         }
     }
 }

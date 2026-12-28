@@ -14,7 +14,9 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.BufferedSink
 import okio.HashingSource
+import okio.Source
 import okio.buffer
 import okio.sink
 import okio.source
@@ -150,11 +152,18 @@ internal object MovieQRelease {
         return lines.joinToString("\n")
     }
 
-    suspend fun download(context: Context, asset: Asset): File {
+    sealed interface Progress {
+        data object Connecting : Progress
+        data class Downloading(val bytes: Long) : Progress
+        data object Verifying : Progress
+    }
+
+    suspend fun download(context: Context, asset: Asset, report: (Progress) -> Unit): File {
         val directory = File(context.cacheDir, "movieq-update")
         val apk = File(directory, "movieQ.apk")
         val cached = withContext(Dispatchers.IO) {
             if (!apk.isFile || apk.length() != asset.size) return@withContext false
+            report(Progress.Verifying)
             val hashingSource = HashingSource.sha256(apk.source())
             hashingSource.buffer().use { source -> source.skip(asset.size) }
             if (hashingSource.hash.hex() != asset.sha256) return@withContext false
@@ -162,18 +171,15 @@ internal object MovieQRelease {
             true
         }
         if (cached) return apk
+        report(Progress.Connecting)
         val request = Request.Builder().url(asset.url).build()
         return http.newCall(request).readCancellable { response ->
             requireSuccess(response.code)
             check(directory.isDirectory || directory.mkdirs()) { "Не удалось подготовить папку обновления." }
             val partial = File.createTempFile("movieq-", ".apk", directory)
             try {
-                val hashingSource = HashingSource.sha256(response.body.source())
-                hashingSource.buffer().use { source ->
-                    partial.sink().buffer().use { output -> output.write(source, asset.size) }
-                    check(source.exhausted() && hashingSource.hash.hex() == asset.sha256) {
-                        "APK movieQ не прошёл проверку целостности."
-                    }
+                partial.sink().buffer().use { output ->
+                    copyApk(response.body.source(), output, asset, report)
                 }
                 checkPackage(context, partial, asset.version)
                 check(partial.renameTo(apk)) { "Не удалось сохранить APK movieQ." }
@@ -181,6 +187,29 @@ internal object MovieQRelease {
             } finally {
                 partial.delete()
             }
+        }
+    }
+
+    internal fun copyApk(input: Source, output: BufferedSink, asset: Asset, report: (Progress) -> Unit) {
+        val hashingSource = HashingSource.sha256(input)
+        hashingSource.buffer().use { source ->
+            var received = 0L
+            var lastPercent = 0L
+            report(Progress.Downloading(0))
+            while (received < asset.size) {
+                source.require(1)
+                val count = minOf(source.buffer.size, asset.size - received)
+                output.write(source, count)
+                received += count
+                val percent = received * 100 / asset.size
+                if (percent > lastPercent) {
+                    report(Progress.Downloading(received))
+                    lastPercent = percent
+                }
+            }
+            check(source.exhausted()) { "Размер APK movieQ не соответствует выпуску." }
+            report(Progress.Verifying)
+            check(hashingSource.hash.hex() == asset.sha256) { "APK movieQ не прошёл проверку целостности." }
         }
     }
 

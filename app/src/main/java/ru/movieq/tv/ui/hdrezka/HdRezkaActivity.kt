@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.hdrezka
 
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.touchInsets
+import ru.movieq.tv.ui.common.DetailPanels
 import ru.movieq.tv.FailureAt
 import ru.movieq.tv.Metrics
 import android.content.Context
@@ -231,9 +234,11 @@ internal class HdRezkaActivity : ComponentActivity() {
                 HdRezkaPlayer(video, lifecycle, ::goBack)
             } else {
                 val menu = menus.last()
-                key(menu) {
-                    if (menu.title != null) SetupContent(menu)
-                    else SearchContent(menu)
+                Box(Modifier.fillMaxSize().touchInsets()) {
+                    key(menu) {
+                        if (menu.title != null) SetupContent(menu)
+                        else SearchContent(menu)
+                    }
                 }
             }
         }
@@ -608,9 +613,10 @@ internal class HdRezkaActivity : ComponentActivity() {
         }
 
         BoxWithConstraints(Modifier.fillMaxSize().background(TvScreenColors.screenBackdrop).testTag("hdrezka-catalog")) {
-            val compact = maxHeight < 450.dp
+            val phone = phonePortrait()
+            val compact = phone || maxHeight < 450.dp
             val horizontal = maxWidth * .05f
-            val vertical = maxHeight * .05f
+            val vertical = if (phone) 12.dp else maxHeight * .05f
             val episodesWidth = maxWidth * if (compact) .31f else .34f
             val posterWidth = when {
                 compact -> 82.dp
@@ -646,11 +652,11 @@ internal class HdRezkaActivity : ComponentActivity() {
                         previousAction = back
                     }
                 }.testTag("hdrezka-setup-back"), onClick = ::goBack)
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    if (artwork.isEnabled) {
+                DetailPanels(Modifier.weight(1f).fillMaxWidth(), gap, episodesWidth) { main, side ->
+                    if (!phone && artwork.isEnabled) {
                         TitleArtwork(poster, Modifier.size(posterWidth, posterWidth * 1.5f), contentScale = ContentScale.Crop)
                     }
-                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Column(main, verticalArrangement = Arrangement.spacedBy(gap)) {
                         TitleCardHeading(title.title, metadata, setup?.details?.description.orEmpty(), compact,
                             Modifier.weight(1f, fill = false).fillMaxWidth(),
                             descriptionLines = if (compact) 2 else 3, bounded = true, facts = facts,
@@ -751,7 +757,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                     }
                     if (isSeries) {
                         HdRezkaEpisodes(setup?.episodes.orEmpty(), setup?.season, selected,
-                            Modifier.width(episodesWidth).fillMaxHeight(),
+                            side,
                             episode, season,
                             left = when (previousAction) {
                                 comments -> if (hasComments) comments else more
@@ -893,7 +899,7 @@ internal class HdRezkaActivity : ComponentActivity() {
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                TvScreenLabel(menu.heading, 30, TvScreenColors.text, Modifier.weight(1f),
+                TvScreenLabel(menu.heading, if (phonePortrait()) 20 else 30, TvScreenColors.text, Modifier.weight(1f),
                     weight = FontWeight.SemiBold, maxLines = 2)
                 if (searching && hasOptions) {
                     AnimatedSearchSpinner(Modifier.testTag("hdrezka-search-progress"), diameter = 28.dp)

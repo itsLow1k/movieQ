@@ -1,5 +1,6 @@
 package ru.movieq.tv
 
+import ru.movieq.tv.ui.common.isTouchDevice
 import android.app.Activity
 import android.graphics.Color
 import android.graphics.Typeface
@@ -91,25 +92,27 @@ internal class TermsActivity : Activity() {
     }
 
     private fun showTerms(documents: String, alreadyAccepted: Boolean) {
+        val phone = isTouchDevice() && resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
         val accent = TvScreenColors.accent.toArgb()
         val muted = Color.rgb(195, 205, 215)
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(TvScreenColors.background.toArgb())
-            setPadding(dp(48), dp(24), dp(48), dp(22))
+            fitsSystemWindows = isTouchDevice()
+            if (phone) setPadding(dp(12), dp(12), dp(12), dp(12)) else setPadding(dp(48), dp(24), dp(48), dp(22))
         }
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label("movieQ", 25f, accent, true))
-            addView(label("Условия использования и данные", 23f, Color.WHITE, true).apply {
-                setPadding(dp(24), 0, 0, 0)
+            if (!phone) addView(label("movieQ", 25f, accent, true))
+            addView(label("Условия использования и данные", if (phone) 19f else 23f, Color.WHITE, true).apply {
+                if (!phone) setPadding(dp(24), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(label(documents.lineSequence().first().substringAfterLast("•").trim(), 15f, muted))
+            if (!phone) addView(label(documents.lineSequence().first().substringAfterLast("•").trim(), 15f, muted))
         }
         page.addView(header)
         val article = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(28), dp(12), dp(32), dp(24))
+            if (phone) setPadding(dp(14), dp(12), dp(14), dp(12)) else setPadding(dp(28), dp(12), dp(32), dp(24))
         }
         article.addView(label("Перед началом работы", 20f, accent, true))
         article.addView(label(
@@ -119,6 +122,7 @@ internal class TermsActivity : Activity() {
         ).apply { setPadding(0, dp(7), 0, 0) })
         article.addView(label(
             "После принятия условий movieQ автоматически отправляет статистику использования и сбоев. " +
+                "Для подсчёта установок передаётся примерный тип устройства без модели. " +
                 "В отчётах нет имени, контактных данных, истории просмотров и идентификатора устройства. " +
                 "При подключении сервер видит IP-адрес.",
             16f, Color.WHITE
@@ -153,19 +157,22 @@ internal class TermsActivity : Activity() {
         })
         val footer = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(label("↑ ↓  Прокрутка", 15f, muted), LinearLayout.LayoutParams(0, -2, 1f))
+            if (phone) orientation = LinearLayout.VERTICAL
+            else addView(label("↑ ↓  Прокрутка", 15f, muted), LinearLayout.LayoutParams(0, -2, 1f))
             if (alreadyAccepted) {
                 addView(action("Закрыть", true) { finish() })
             } else {
                 addView(action("Отказаться и выйти", false) { finishAndRemoveTask() })
                 addView(action("Принимаю условия", true) { accept(documents) },
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(20) })
+                    LinearLayout.LayoutParams(-2, -2).apply { if (phone) topMargin = dp(8) else marginStart = dp(20) })
             }
+        }
+        if (phone) for (index in 0 until footer.childCount) {
+            footer.getChildAt(index).layoutParams.width = LinearLayout.LayoutParams.MATCH_PARENT
         }
         page.addView(footer)
         setContentView(page)
-        val firstAction = footer.getChildAt(1)
-        reader.setOnClickListener { firstAction.requestFocus() }
+        if (!phone) reader.setOnClickListener { footer.getChildAt(1).requestFocus() }
         reader.requestFocus()
     }
 

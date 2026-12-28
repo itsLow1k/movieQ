@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.NavigationPanels
+import ru.movieq.tv.ui.common.phonePortrait
 import android.app.Activity
 import android.content.Context
 import android.view.ViewGroup
@@ -356,10 +358,9 @@ class SettingsController internal constructor(
                         down = if (selectedSection == SettingsSection.ACCOUNT) sourcePicker else tabs[selectedSection.ordinal]
                     }
                     .onFocusChanged { if (it.isFocused) contentHasFocus = false }) { close() }
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(TvLayout.columnGap)) {
-                    Column(Modifier.width(TvLayout.navigationWidth).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        TvScreenButton(source.label, Modifier.fillMaxWidth().padding(bottom = 5.dp).height(57.dp)
+                val phone = phonePortrait()
+                NavigationPanels(Modifier.weight(1f), tabs = {
+                        TvScreenButton(source.label, (if (phone) Modifier.width(132.dp) else Modifier.fillMaxWidth().padding(bottom = 5.dp)).height(if (phone) 48.dp else 57.dp)
                             .testTag("settings-source-picker")
                             .focusRequester(sourcePicker)
                             .focusProperties {
@@ -368,7 +369,7 @@ class SettingsController internal constructor(
                                 right = accountTab
                             }
                             .onFocusChanged { if (it.isFocused) contentHasFocus = false },
-                            caption = "Настраиваемый источник", showDisclosure = true) {
+                            caption = if (phone) "Источник" else "Настраиваемый источник", showDisclosure = true) {
                             choiceRequest = ChoiceRequest(
                                 title = "Настраиваемый источник",
                                 description = "",
@@ -382,7 +383,7 @@ class SettingsController internal constructor(
                             }
                         }
                         visibleSections.forEachIndexed { index, section ->
-                            if (section == SettingsSection.SEARCH) {
+                            if (!phonePortrait() && section == SettingsSection.SEARCH) {
                                 SettingsText("Общие настройки", Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp))
                             }
                             TvScreenButton(section.title, Modifier.fillMaxWidth().height(TvLayout.navigationRowHeight)
@@ -403,14 +404,18 @@ class SettingsController internal constructor(
                                         true
                                     } else false
                                 }, sectionSelected = selectedSection == section) {
+                                if (phone) {
+                                    selectedSection = section
+                                    return@TvScreenButton
+                                }
                                 inputMode.requestInputMode(InputMode.Keyboard)
                                 tabs[section.ordinal].requestFocus()
                                 selectedSection = section
                                 enterSection(section)
                             }
                         }
-                    }
-                    Column(Modifier.weight(1f).tvPanel()
+                    }) { panel ->
+                    Column(panel.tvPanel()
                         .padding(start = 14.dp, top = 16.dp, end = 14.dp, bottom = 8.dp)) {
                         val heading = when (selectedSection) {
                             SettingsSection.ACCOUNT -> "Настройки источника"
@@ -420,7 +425,7 @@ class SettingsController internal constructor(
                             SettingsSection.ADVANCED -> "Параметры приложения"
                             SettingsSection.NETWORK -> "Подключение приложения"
                         }
-                        TvScreenLabel(heading, 26, color(AppColors.TEXT_PRIMARY),
+                        TvScreenLabel(heading, if (phone) 20 else 26, color(AppColors.TEXT_PRIMARY),
                             Modifier.padding(start = 14.dp, bottom = 13.dp), weight = FontWeight.SemiBold)
                         key(selectedSection) {
                             val scroll = scrollStates[selectedSection.ordinal]

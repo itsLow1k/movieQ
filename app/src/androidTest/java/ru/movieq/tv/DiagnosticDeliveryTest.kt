@@ -11,6 +11,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticDeliveryTest {
+    @Test fun deviceRetriesUntilAcknowledgedAndSurvivesUpgrade() {
+        org.junit.Assume.assumeTrue(BuildConfig.REPORT_KEY.isNotEmpty())
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val p = app.getSharedPreferences("device_fixture", 0)
+        val reports = mutableListOf<String>()
+        val previous = Metrics.post
+        p.edit().clear().commit()
+        try {
+            Metrics.post = { request ->
+                reports.add(Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8())
+                if (reports.size == 1) 503 else 204
+            }
+            Metrics.reportDevice(p, app)
+            assertTrue(p.all.isEmpty())
+            Metrics.reportDevice(p, app)
+            assertEquals(mapOf("deviceReported" to true), p.all)
+            p.edit().putInt("version", BuildConfig.VERSION_CODE - 1).commit()
+            Metrics.reportDevice(p, app)
+            assertEquals(2, reports.size)
+            assertTrue(reports.all { it.matches(Regex("device:(phone|tablet|tv|box|tvunknown|other):1")) })
+        } finally {
+            Metrics.post = previous
+            p.edit().clear().commit()
+        }
+    }
+
     @Test fun queuedCrashSurvivesUpgradeWithoutSendingExceptionText() {
         org.junit.Assume.assumeTrue(BuildConfig.REPORT_KEY.isNotEmpty())
         val app = InstrumentationRegistry.getInstrumentation().targetContext

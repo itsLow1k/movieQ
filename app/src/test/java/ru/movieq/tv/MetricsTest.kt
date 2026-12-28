@@ -13,6 +13,16 @@ class MetricsTest {
             "load_time:fast" to 7), queuedCounters(values))
     }
 
+    @Test fun installationCategories() {
+        assertEquals(InstallationDevice.PHONE, installationDevice(false, true, 599, false, true))
+        assertEquals(InstallationDevice.TABLET, installationDevice(false, true, 600, false, false))
+        assertEquals(InstallationDevice.TV, installationDevice(true, false, 720, true, true))
+        assertEquals(InstallationDevice.BOX, installationDevice(false, false, 720, false, true))
+        assertEquals(InstallationDevice.TV_UNKNOWN, installationDevice(true, true, 720, false, false))
+        assertEquals(InstallationDevice.OTHER, installationDevice(false, false, 720, false, false))
+        assertEquals(emptyMap<String, Int>(), queuedCounters(mapOf("device:phone" to 1, "device:model" to 1)))
+    }
+
     @Test fun durationBuckets() {
         assertEquals(listOf("fast", "medium", "medium", "slow", "slow", "long"),
             listOf(999L, 1000L, 2999L, 3000L, 9999L, 10000L).map(::durationBand))

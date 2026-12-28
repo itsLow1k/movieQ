@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,36 @@ internal fun HomeConnectionStatus(
         else -> "TorrServer: статус неизвестен"
     }
     val failed = !auth.hdRezkaMode && server.available == false && !server.testingConnection
+    val phone = phonePortrait()
+    @Composable fun ServerStatus(modifier: Modifier) {
+        if (failed) {
+            TvButtonSurface(
+                modifier = modifier.height(44.dp).testTag("server-recovery")
+                    .focusRequester(focus.serverAppFocusRequester)
+                    .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.serverAppFocusRequester }
+                    .focusProperties {
+                        up = focus.settingsButtonFocusRequester
+                        down = serverDownTarget
+                        left = focus.sourceSelectorFocusRequester
+                        right = serverDownTarget
+                    },
+                outlined = true,
+                actionLabel = "Открыть TorrServe",
+                onClick = onOpenTorrServe
+            ) { ink, _ ->
+                ConnectionDot("server-availability",
+                    if (server.localServerNotResponding) AppColors.TEXT_SECONDARY else AppColors.ERROR)
+                HomeLabel(serverText, 14, ink, Modifier.testTag("server-availability"), maxLines = 1)
+                HomeGlyph(HomeIcon.EXTERNAL, ink, Modifier.size(16.dp))
+            }
+        } else {
+            ConnectionIndicator(serverText, "server-availability", when {
+                server.testingConnection -> AppColors.TEXT_SECONDARY
+                server.available == true -> AppColors.SUCCESS
+                else -> AppColors.TEXT_MUTED
+            }, modifier)
+        }
+    }
     Row(Modifier.fillMaxWidth().height(48.dp).testTag("connection-status"),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -87,36 +118,12 @@ internal fun HomeConnectionStatus(
             auth.ruTrackerSiteAvailable == false || siteProblem != null -> AppColors.ERROR
             else -> AppColors.TEXT_MUTED
         }, Modifier.weight(1f, fill = false))
-        if (auth.hdRezkaMode) return@Row
-        Box(Modifier.width(1.dp).height(18.dp).background(TvScreenColors.divider))
-        if (failed) {
-            TvButtonSurface(
-                modifier = Modifier.weight(1f, fill = false).height(44.dp).testTag("server-recovery")
-                    .focusRequester(focus.serverAppFocusRequester)
-                    .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.serverAppFocusRequester }
-                    .focusProperties {
-                        up = focus.settingsButtonFocusRequester
-                        down = serverDownTarget
-                        left = focus.sourceSelectorFocusRequester
-                        right = serverDownTarget
-                    },
-                outlined = true,
-                actionLabel = "Открыть TorrServe",
-                onClick = onOpenTorrServe
-            ) { ink, _ ->
-                ConnectionDot("server-availability",
-                    if (server.localServerNotResponding) AppColors.TEXT_SECONDARY else AppColors.ERROR)
-                HomeLabel(serverText, 14, ink, Modifier.testTag("server-availability"), maxLines = 1)
-                HomeGlyph(HomeIcon.EXTERNAL, ink, Modifier.size(16.dp))
-            }
-        } else {
-            ConnectionIndicator(serverText, "server-availability", when {
-                server.testingConnection -> AppColors.TEXT_SECONDARY
-                server.available == true -> AppColors.SUCCESS
-                else -> AppColors.TEXT_MUTED
-            }, Modifier.weight(1f, fill = false))
+        if (!phone && !auth.hdRezkaMode) {
+            Box(Modifier.width(1.dp).height(18.dp).background(TvScreenColors.divider))
+            ServerStatus(Modifier.weight(1f, fill = false))
         }
     }
+    if (phone && !auth.hdRezkaMode) ServerStatus(Modifier.fillMaxWidth())
 }
 
 @Composable

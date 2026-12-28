@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.phonePortrait
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -178,9 +179,16 @@ internal class SettingsRows(
             verticalAlignment = Alignment.CenterVertically) {
             val textColor = if (focused) TvScreenColors.onFocus else color(AppColors.TEXT_PRIMARY)
             val valueColor = if (focused) TvScreenColors.onFocus.copy(alpha = .8f) else color(AppColors.TEXT_SECONDARY)
-            TvScreenLabel(title, 17, textColor, Modifier.weight(1.25f), weight = FontWeight.Medium, maxLines = 2)
-            if (value.isNotBlank()) {
-                TvScreenLabel(value, 16, valueColor, Modifier.weight(1f), maxLines = 2, align = TextAlign.End)
+            if (phonePortrait()) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    TvScreenLabel(title, 16, textColor, weight = FontWeight.Medium)
+                    if (value.isNotBlank()) TvScreenLabel(value, 14, valueColor, maxLines = 3)
+                }
+            } else {
+                TvScreenLabel(title, 17, textColor, Modifier.weight(1.25f), weight = FontWeight.Medium, maxLines = 2)
+                if (value.isNotBlank()) {
+                    TvScreenLabel(value, 16, valueColor, Modifier.weight(1f), maxLines = 2, align = TextAlign.End)
+                }
             }
             if (checked == null) {
                 TvScreenLabel(if (opensExternal) "↗" else "›", 22, valueColor, Modifier.width(14.dp), align = TextAlign.Center)

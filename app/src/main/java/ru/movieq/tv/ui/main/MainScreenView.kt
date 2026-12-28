@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.isTouchDevice
 import ru.movieq.tv.Metrics
 import ru.movieq.tv.Metric
 import android.app.Activity
@@ -310,10 +312,11 @@ class MainScreenView(
                     denseHome -> 12.dp
                     else -> 18.dp
                 }
-                val headerGap = if (emptyHome) (maxHeight * .31f - 56.dp).coerceIn(homeGap, 160.dp) else homeGap
+                val headerGap = if (emptyHome && !phonePortrait()) (maxHeight * .31f - 56.dp).coerceIn(homeGap, 160.dp) else homeGap
                 val recoveryAvailable = !auth.hdRezkaMode && server.available == false && !server.testingConnection
-                Column(Modifier.fillMaxSize().padding(horizontal = if (compact) 32.dp else TvLayout.screenHorizontal,
+                Column(Modifier.fillMaxSize().padding(horizontal = if (phonePortrait()) 16.dp else if (compact) 32.dp else TvLayout.screenHorizontal,
                     vertical = when {
+                        phonePortrait() -> 12.dp
                         shortScreen -> 14.dp
                         denseHome -> 20.dp
                         else -> TvLayout.screenVertical
@@ -365,7 +368,10 @@ class MainScreenView(
                                 }.focusProperties {
                                     up = focus.libraryButtonFocusRequester
                                     down = focus.sourceSelectorFocusRequester
-                                }, current, feed.size
+                                }, current, feed.size, onStep = { step ->
+                                    previousIndex = (current + step + feed.size) % feed.size
+                                    selectedKey = TorrentHistoryStore.libraryKey(feed[previousIndex].item)
+                                }
                             ) {
                                 onUserInteraction()
                                 hideKeyboard()
@@ -441,7 +447,7 @@ class MainScreenView(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!narrow || !canResumeResults) {
                     Image(painterResource(R.drawable.movieq_mark), contentDescription = null, Modifier.size(42.dp).santaHat(newYear))
-                    if (!canResumeResults) HomeLabel(stringResource(R.string.app_name), if (narrow) 16 else 24,
+                    if (!canResumeResults) HomeLabel(if (phonePortrait()) "movieQ" else stringResource(R.string.app_name), if (narrow) 16 else 24,
                         TvScreenColors.text, Modifier.testTag("home-app-name"), weight = FontWeight.Bold, maxLines = 1)
                 }
                 if (canResumeResults) {
@@ -453,7 +459,7 @@ class MainScreenView(
                                 right = focus.libraryButtonFocusRequester
                                 down = downTarget
                             },
-                        icon = HomeIcon.SEARCH, onClick = callback::onResumeResultsRequested)
+                        icon = if (phonePortrait()) null else HomeIcon.SEARCH, onClick = callback::onResumeResultsRequested)
                 }
             }
             HomeButton("Библиотека", Modifier.height(48.dp)
@@ -512,7 +518,7 @@ class MainScreenView(
     ) {
         Column(Modifier.fillMaxWidth().testTag("search-panel").revealHomeRow(spaceAbove)) {
             if (showTitle) {
-                HomeLabel("Что посмотрим?", if (compact) 36 else 48, TvScreenColors.text,
+                HomeLabel("Что посмотрим?", if (phonePortrait()) 26 else if (compact) 36 else 48, TvScreenColors.text,
                     weight = FontWeight.Bold, maxLines = 1)
                 Spacer(Modifier.height(12.dp))
             }
@@ -546,6 +552,8 @@ class MainScreenView(
                         val buttonsUp = if (sourceUpTarget == focus.continueWatchingFocusRequester) sourceUpTarget
                             else focus.settingsButtonFocusRequester
                         homeSearch.SearchForm(search, recoveryAvailable, compact, afterHistory, buttonsUp)
+                    } else if (phonePortrait()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { SearchAccess(auth) }
                     } else SearchAccess(auth)
                 }
                 if (searchReady) {
@@ -568,10 +576,12 @@ class MainScreenView(
             needsLogin -> "Войдите, чтобы искать раздачи"
             else -> auth.ruTrackerSiteProblem ?: "Поиск временно недоступен"
         }
+        val phone = phonePortrait()
+        if (phone) HomeLabel(message, 16, color(AppColors.TEXT_SECONDARY), maxLines = 3)
         Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (checking) SourceConnectionSpinner()
-            HomeLabel(message, 18, color(AppColors.TEXT_SECONDARY), Modifier.weight(1f)
+            if (!phone) HomeLabel(message, 18, color(AppColors.TEXT_SECONDARY), Modifier.weight(1f)
                 .then(if ((!needsLogin || auth.ruTrackerChallengeRequired) && !checking) Modifier.testTag("site-problem") else Modifier), maxLines = 2)
             if (!checking) {
                 val actionText = when {
@@ -586,7 +596,7 @@ class MainScreenView(
                     needsLogin || auth.ruTrackerChallengeRequired -> callback::onRuTrackerChallengeRequested
                     else -> callback::onAccountSettingsRequested
                 }
-                HomeButton(actionText, Modifier.height(50.dp).widthIn(min = 180.dp)
+                HomeButton(actionText, Modifier.height(50.dp).then(if (phone) Modifier.fillMaxWidth() else Modifier.widthIn(min = 180.dp))
                     .focusRequester(focus.challengeButtonFocusRequester).testTag("connection-action")
                     .focusProperties {
                         up = focus.sourceSelectorFocusRequester
@@ -614,7 +624,7 @@ class MainScreenView(
 
     fun getRoot(): FrameLayout? = root
     fun showAuthenticated(authenticated: Boolean) { if (!authenticated) hideKeyboard() }
-    fun focusInitial() = requestComposeFocus(primaryFocus(authState.value))
+    fun focusInitial() { if (!activity.isTouchDevice()) requestComposeFocus(primaryFocus(authState.value)) }
     fun focusSearchInput() { requestComposeFocus(focus.searchInputFocusRequester) }
     fun focusSearchButton() = homeSearch.focusSearchButton()
     fun focusVoiceButton() = homeSearch.focusVoiceButton()

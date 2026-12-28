@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,12 +35,28 @@ internal fun continueWatchingHeight(compact: Boolean) = if (compact) 108.dp else
 
 @Composable
 internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compact: Boolean,
-                              actionModifier: Modifier, index: Int, count: Int, onContinue: () -> Unit) {
+                              actionModifier: Modifier, index: Int, count: Int, onStep: (Int) -> Unit = {}, onContinue: () -> Unit) {
     val settings by loader.settings.collectAsStateWithLifecycle()
     val ink = TvScreenColors.text
     val position = playbackTime(viewing.position)
     val ratio = if (viewing.duration > 0) (viewing.position.toFloat() / viewing.duration).coerceIn(0f, 1f) else null
     val timeLabel = if (ratio == null) position else "$position / ${playbackTime(viewing.duration)}"
+
+    if (phonePortrait()) {
+        Column(Modifier.fillMaxWidth().testTag("continue-watching").tvPanelFrame().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            HomeLabel("Продолжить просмотр", 14, TvScreenColors.accent)
+            HomeLabel(viewing.item.title, 18, ink, weight = FontWeight.Bold, maxLines = 2)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (count > 1) HomeButton("‹", Modifier.size(48.dp)) { onStep(-1) }
+                TitleButton(if (viewing.position > 0) "С $position" else "Продолжить",
+                    actionModifier.weight(1f).height(48.dp).testTag("continue-watching-play"),
+                    primary = true, icon = HomeIcon.PLAY, onClick = onContinue)
+                if (count > 1) HomeButton("›", Modifier.size(48.dp)) { onStep(1) }
+            }
+        }
+        return
+    }
 
     Row(
         Modifier.fillMaxWidth().testTag("continue-watching").revealHomeRow().tvPanelFrame()

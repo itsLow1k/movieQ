@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.phonePortrait
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -126,7 +127,7 @@ internal fun SourceLoginDialog(
         status?.let { SourceDialogLabel(it, 15, maxLines = 4) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvScreenButton(
-                "Сохранить данные",
+                if (phonePortrait()) "Сохранить" else "Сохранить данные",
                 Modifier.weight(1f).height(48.dp).focusRequester(saveFocus).focusProperties {
                     up = passwordFocus
                     down = submitFocus
@@ -137,7 +138,7 @@ internal fun SourceLoginDialog(
             }
             if (onBrowser != null) {
                 TvScreenButton(
-                    "Открыть сайт для входа",
+                    if (phonePortrait()) "На сайт" else "Открыть сайт для входа",
                     Modifier.weight(1f).height(48.dp).testTag("$tagPrefix-login-browser")
                 ) {
                     keyboard?.hide()

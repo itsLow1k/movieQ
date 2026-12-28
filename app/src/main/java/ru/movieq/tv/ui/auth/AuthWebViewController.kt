@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.auth
 
+import ru.movieq.tv.ui.common.isTouchDevice
 import android.annotation.SuppressLint
 import androidx.core.net.toUri
 import android.app.Activity
@@ -260,14 +261,15 @@ class AuthWebViewController(
         val panel = LinearLayout(activity)
         panel.orientation = LinearLayout.VERTICAL
         panel.gravity = Gravity.CENTER
-        panel.setPadding(UiUtils.dp(activity, 20), UiUtils.dp(activity, 14), UiUtils.dp(activity, 20), UiUtils.dp(activity, 14))
+        if (activity.isTouchDevice()) panel.setPadding(0, UiUtils.dp(activity, 6), 0, UiUtils.dp(activity, 6))
+        else panel.setPadding(UiUtils.dp(activity, 20), UiUtils.dp(activity, 14), UiUtils.dp(activity, 20), UiUtils.dp(activity, 14))
         panel.background = TvStyleHelper.panelBackground(activity)
         val buttonsRow = LinearLayout(activity)
         buttonsRow.orientation = LinearLayout.HORIZONTAL
         buttonsRow.gravity = Gravity.CENTER
-        doneButton = if (challengeSite == null) panelButton("Готово — забрать cookies") { finishAuthManually() }
+        doneButton = if (challengeSite == null) panelButton(if (activity.isTouchDevice()) "Готово" else "Готово — забрать cookies") { finishAuthManually() }
             else panelButton("Готово") { close(false) }
-        prefillButton = if (challengeSite == null) panelButton("Заполнить и войти") { prefillLoginFormManually() } else null
+        prefillButton = if (challengeSite == null) panelButton(if (activity.isTouchDevice()) "Войти" else "Заполнить и войти") { prefillLoginFormManually() } else null
         backButton = panelButton("Назад") { goBackOrClose() }
         updatePrefillButtonState()
         val params = LinearLayout.LayoutParams(0, UiUtils.dp(activity, 52), 1f)
@@ -301,7 +303,7 @@ class AuthWebViewController(
         panel.addView(statusText, statusParams)
         val hintParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         hintParams.setMargins(UiUtils.dp(activity, 8), UiUtils.dp(activity, 10), UiUtils.dp(activity, 8), 0)
-        panel.addView(hint, hintParams)
+        if (!activity.isTouchDevice()) panel.addView(hint, hintParams)
         return panel
     }
 
@@ -310,10 +312,10 @@ class AuthWebViewController(
 
     private fun panelButton(textValue: String, action: () -> Unit): Button = Button(activity).apply {
         text = textValue
-        textSize = 16f
+        textSize = if (activity.isTouchDevice()) 14f else 16f
         isAllCaps = false
         isFocusable = true
-        isFocusableInTouchMode = true
+        isFocusableInTouchMode = !activity.isTouchDevice()
         TvStyleHelper.styleFocusableButton(this)
         setOnClickListener { action() }
         setOnKeyListener { _, keyCode, event ->

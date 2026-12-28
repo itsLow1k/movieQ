@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phoneScroll
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.touchDevice
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
@@ -149,7 +152,7 @@ internal class HomeSearch(
             }
             HomeButton(
                 if (search.inProgress) "Поиск…" else "Искать",
-                Modifier.width(if (compact) 104.dp else 144.dp).height(54.dp).focusRequester(focus.searchButtonFocusRequester)
+                Modifier.width(if (phonePortrait()) 52.dp else if (compact) 104.dp else 144.dp).height(54.dp).focusRequester(focus.searchButtonFocusRequester)
                     .onFocusChanged { if (it.isFocused) focus.lastSearch = focus.searchButtonFocusRequester }
                     .focusProperties {
                         right = FocusRequester.Cancel
@@ -158,6 +161,8 @@ internal class HomeSearch(
                         buttonDown?.let { down = it }
                     },
                 primary = true,
+                icon = if (phonePortrait()) HomeIcon.SEARCH else null,
+                iconOnly = phonePortrait(),
                 enabled = searchEnabled,
                 onClick = { requestSearch() }
             )
@@ -223,7 +228,7 @@ internal class HomeSearch(
             BasicTextField(
                 value = query,
                 onValueChange = { setSearchQuery(it) },
-                readOnly = !editing,
+                readOnly = !touchDevice() && !editing,
                 singleLine = true,
                 textStyle = TextStyle(color = color(AppColors.TEXT_PRIMARY), fontSize = 20.sp),
                 cursorBrush = SolidColor(TvScreenColors.accent),
@@ -254,9 +259,9 @@ internal class HomeSearch(
                     },
                 decorationBox = { inner ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        HomeGlyph(HomeIcon.SEARCH, if (focused) TvScreenColors.accent else color(AppColors.TEXT_MUTED))
+                        if (!phonePortrait()) HomeGlyph(HomeIcon.SEARCH, if (focused) TvScreenColors.accent else color(AppColors.TEXT_MUTED))
                         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) HomeLabel("Фильм или сериал", 19, color(AppColors.TEXT_SECONDARY), maxLines = 1)
+                            if (query.isEmpty()) HomeLabel(if (phonePortrait()) "Что ищем?" else "Фильм или сериал", if (phonePortrait()) 16 else 19, color(AppColors.TEXT_SECONDARY), maxLines = 1)
                             inner()
                         }
                     }
@@ -285,9 +290,9 @@ internal class HomeSearch(
                         weight = FontWeight.SemiBold, maxLines = 1)
                 }
                 if (enabled) {
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.weight(1f).phoneScroll(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         history.take(focus.historyItems.size).forEachIndexed { index, item ->
-                            HomeButton(item, Modifier.weight(1f, fill = false).height(44.dp)
+                            HomeButton(item, (if (phonePortrait()) Modifier else Modifier.weight(1f, fill = false)).height(44.dp)
                                 .focusRequester(focus.historyItems[index])
                                 .onFocusChanged { if (it.isFocused) focus.lastHistory = focus.historyItems[index] }
                                 .focusProperties {

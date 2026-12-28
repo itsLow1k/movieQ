@@ -11,6 +11,8 @@ import diagnostics
 from urllib.parse import parse_qs
 import re
 import sqlite3
+from base64 import b64encode
+from zipfile import ZipFile
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from html import escape
@@ -23,6 +25,14 @@ PASSWORD_PAGE = Path(__file__).with_name("password.html").read_text(encoding="ut
 TEMPLATE = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
 REGIONS = {r["alpha_2"] for r in json.loads(
     Path("/usr/share/iso-codes/json/iso_3166-1.json").read_text())["3166-1"]}
+REGION_NAMES = json.loads(Path(__file__).with_name("regions.ru.json").read_text(encoding="utf-8"))
+
+
+with ZipFile(Path(__file__).with_name("flags.zip")) as archive:
+    FLAGS = {name[:-4]: b64encode(archive.read(name)).decode("ascii")
+             for name in archive.namelist() if name.endswith(".svg")}
+
+
 BANDS = {"fast": "До 1 с", "medium": "1–3 с", "slow": "3–10 с", "long": "От 10 с"}
 GROUPS = {
     "actions": ("Действия", {"launch": "Запуск", "library": "Библиотека", "settings": "Настройки",
@@ -32,8 +42,12 @@ GROUPS = {
     "update": ("Обновления", {"offer": "Предложено", "start": "Начата загрузка", "done": "APK скачан",
                               "upgraded": "Запуск после обновления", "failed": "Сбой загрузки"}),
     "errors": ("Ошибки", {"search": "Поиск", "player": "Плеер HDRezka", "crash": "Необработанное исключение", "torrent": "TorrServe недоступен"}),
+    "device": ("Установки по типу устройства", {
+        "phone": "Смартфоны", "tablet": "Планшеты", "tv": "Телевизоры",
+        "box": "ТВ-боксы и стики", "tvunknown": "ТВ или приставка", "other": "Прочие устройства"}),
     "version": ("Версии movieQ", {}), "android": ("Версии Android", {}),
-    "region": ("Регион системы", {}), "search_time": ("Время поиска", BANDS),
+    "region": ("Регион системы", REGION_NAMES),
+    "search_time": ("Время поиска", BANDS),
     "load_time": ("Подготовка видео HDRezka", BANDS),
 }
 
@@ -46,6 +60,8 @@ def valid(key, bucket, count):
         return False
     if key == "diag":
         return diagnostics.valid(bucket)
+    if key == "device":
+        return count == 1 and bucket in GROUPS[key][1]
     if key == "region":
         return count == 1 and bucket in REGIONS
     if key == "android":
@@ -103,15 +119,20 @@ def dashboard(today, days):
     cards = []
     for key, data in groups.items():
         name, labels = GROUPS[key]
-        if key == "region":
-            other = sum(n for n in data.values() if n < 5)
-            data = {k: v for k, v in data.items() if v >= 5}
-            if other:
-                data["Другие"] = other
         rows = ""
+        total = sum(data.values())
+        maximum = total if key == "device" else max(data.values(), default=1)
         for bucket, n in data.items():
             label = escape(labels.get(bucket, bucket))
-            rows += f'<div class="row"><span>{label}</span><b>{n:,}</b></div><meter value="{n}" max="{max(data.values())}"></meter>'
+            if key == "region" and bucket in FLAGS:
+                label = f'<img class="flag" alt="" width="24" height="18" src="data:image/svg+xml;base64,{FLAGS[bucket]}">{label}'
+            value = f"{n:,}"
+            if key == "device":
+                share = f"{100 * n / total:.1f}".replace(".", ",")
+                value += f" · {share} %"
+            rows += f'<div class="row"><span>{label}</span><b>{value}</b></div><meter value="{n}" max="{maximum}"></meter>'
+        if key == "device" and total:
+            rows += f"<small>Всего за период — {total:,}. Тип определён приблизительно. Один отчёт на установку, включая ранее установленные копии после обновления.</small>"
         cards.append(f'<section><h2>{name}</h2>{rows or "<small>Нет отчётов</small>"}</section>')
     bars = ""
     peak = max(launches.values(), default=1)

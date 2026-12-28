@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.hdrezka
 
+import ru.movieq.tv.ui.common.phonePortrait
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,7 +59,7 @@ internal fun HdRezkaPosterGrid(
     onSelect: (Int, HdRezkaTitle) -> Unit
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (artwork) 148.dp else 184.dp),
+        columns = if (phonePortrait() && artwork) GridCells.Fixed(2) else GridCells.Adaptive(if (artwork) 148.dp else 184.dp),
         state = scroll,
         modifier = modifier.testTag("hdrezka-poster-grid"),
         horizontalArrangement = Arrangement.spacedBy(14.dp),

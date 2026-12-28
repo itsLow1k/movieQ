@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.auth
 
+import ru.movieq.tv.ui.common.isTouchDevice
 import android.app.Activity
 import android.content.Context
 import android.graphics.Typeface
@@ -52,7 +53,7 @@ class CookieSettingsDialogController(
         val settingsScroll = ScrollView(activity).apply { isFillViewport = true; clipChildren = false; clipToPadding = false }
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val horizontal = UiUtils.dp(activity, TvLayout.screenHorizontal.value.toInt())
+            val horizontal = UiUtils.dp(activity, if (activity.isTouchDevice()) 12 else TvLayout.screenHorizontal.value.toInt())
             val vertical = UiUtils.dp(activity, TvLayout.screenVertical.value.toInt())
             setPadding(horizontal, vertical, horizontal, vertical)
             clipChildren = false
@@ -61,13 +62,13 @@ class CookieSettingsDialogController(
         val title = TextView(activity).apply {
             text = "Настройки Cookies"
             setTextColor(AppColors.TEXT_PRIMARY)
-            textSize = 34f
+            textSize = if (activity.isTouchDevice()) 24f else 34f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val hint = TextView(activity).apply { text = "Изменения применяются только после кнопки «Сохранить». «Назад» закрывает без сохранения."; setTextColor(AppColors.TEXT_SECONDARY); textSize = 14f; setSingleLine(false); setPadding(0, UiUtils.dp(activity, 6), 0, UiUtils.dp(activity, 10)) }
         val layout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val inset = UiUtils.dp(activity, TvLayout.panelPadding.value.toInt())
+            val inset = UiUtils.dp(activity, if (activity.isTouchDevice()) 10 else TvLayout.panelPadding.value.toInt())
             setPadding(inset, inset, inset, inset)
             background = TvStyleHelper.panelBackground(activity)
             clipChildren = false
@@ -181,6 +182,12 @@ class CookieSettingsDialogController(
         val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP; clipChildren = false; clipToPadding = false }
         actions.addView(pasteButton, LinearLayout.LayoutParams(0, UiUtils.dp(activity, 54), 1f).apply { setMargins(0, 0, UiUtils.dp(activity, 6), 0) })
         actions.addView(clearButton, LinearLayout.LayoutParams(0, UiUtils.dp(activity, 54), 1f).apply { setMargins(UiUtils.dp(activity, 6), 0, 0, 0) })
+        if (activity.isTouchDevice()) {
+            row.orientation = LinearLayout.VERTICAL
+            row.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, inputHeight))
+            row.addView(actions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiUtils.dp(activity, 54)))
+            return row
+        }
         row.addView(input, LinearLayout.LayoutParams(0, inputHeight, 1f))
         row.addView(actions, LinearLayout.LayoutParams(UiUtils.dp(activity, 272), UiUtils.dp(activity, 54)).apply { setMargins(UiUtils.dp(activity, 14), 0, 0, 0) })
         return row

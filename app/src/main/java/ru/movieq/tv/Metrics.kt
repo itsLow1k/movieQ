@@ -66,12 +66,14 @@ internal object Metrics {
     internal var post: (Request) -> Int = { request ->
         MovieQVps.client.newCall(request).execute().use { it.code }
     }
+    private var appContext: Context? = null
     private var sending = false
     private val day get() = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis())
 
     @Synchronized fun start(context: Context, launch: Boolean) {
         if (BuildConfig.REPORT_KEY.isEmpty()) return
         val p = context.getSharedPreferences("daily_counts", Context.MODE_PRIVATE)
+        appContext = context.applicationContext
         prefs = p
         val previous = p.getInt("version", 0)
         if (previous in 1 until BuildConfig.VERSION_CODE) hit(Metric.UPDATED)
@@ -128,17 +130,20 @@ internal object Metrics {
         val android = Build.VERSION.RELEASE.substringBefore('.').toIntOrNull()
         if (android != null && android in 6..20) counters["android:$android"] = 1
         counters["version:" + BuildConfig.VERSION_NAME.substringBefore('-')] = 1
+        val context = appContext
         sending = true
         worker.launch {
             try {
-                MovieQVps.quietly("metrics") { send(p, counters) }
+                MovieQVps.quietly("metrics") {
+                    send(p, counters, context)
+                }
             } finally {
                 synchronized(this@Metrics) { sending = false }
             }
         }
     }
 
-    private fun send(p: SharedPreferences, counters: Map<String, Int>) {
+    private fun send(p: SharedPreferences, counters: Map<String, Int>, context: Context?) {
         for ((key, count) in counters.entries.shuffled()) {
             val limit = when {
                 key == "update:upgraded" -> 1
@@ -156,6 +161,17 @@ internal object Metrics {
                 val edit = p.edit()
                 if (remaining > 0) edit.putInt(key, remaining) else edit.remove(key)
                 edit.apply()
+            }
+        }
+        if (context != null) reportDevice(p, context)
+    }
+
+    internal fun reportDevice(p: SharedPreferences, context: Context) {
+        // Keep this separate from the daily queue. Only a local acknowledgement survives upgrades.
+        if (!p.getBoolean("deviceReported", false)) {
+            val device = runCatching { context.installationDevice() }.getOrDefault(InstallationDevice.OTHER)
+            if (post(counterRequest("device:" + device.bucket, 1)) == 204) {
+                p.edit().putBoolean("deviceReported", true).commit()
             }
         }
     }

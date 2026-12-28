@@ -1,6 +1,8 @@
 package ru.movieq.tv
 
 import android.graphics.Color
+import org.junit.Assert.assertEquals
+import ru.movieq.tv.ui.common.isTouchDevice
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -81,7 +83,20 @@ class VoiceSearchFocusTest {
         compose.waitForIdle()
     }
 
-    private fun installScreen(): MainScreenView {
+    @Test fun portraitSearchAcceptsTouchWithoutRemoteConfirmation() {
+        val activity = compose.activity
+        org.junit.Assume.assumeTrue(activity.isTouchDevice() &&
+            activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT)
+        var submitted: String? = null
+        installScreen { submitted = it }
+        val field = compose.onNodeWithTag("search-input")
+        field.assertIsDisplayed().performTouchInput { click() }
+        field.performTextInput("Кино")
+        compose.onNodeWithContentDescription("Искать").assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle { assertEquals("Кино", submitted) }
+    }
+
+    private fun installScreen(submit: (String?) -> Unit = {}): MainScreenView {
         lateinit var screen: MainScreenView
         compose.runOnUiThread {
             screen = MainScreenView(compose.activity,
@@ -90,7 +105,7 @@ class VoiceSearchFocusTest {
                 object : MainScreenView.Callback {
                     override fun onSettingsRequested() = Unit
                     override fun onVoiceSearchRequested() = Unit
-                    override fun onSearchRequested(query: String?) = Unit
+                    override fun onSearchRequested(query: String?) = submit(query)
                     override fun onHistoryQuerySelected(query: String?) = Unit
                     override fun onClearHistoryRequested() = Unit
                     override fun onTorrentSelected(item: TorrentItem?) = Unit

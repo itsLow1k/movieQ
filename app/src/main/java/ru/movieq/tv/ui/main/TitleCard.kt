@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
@@ -214,10 +215,10 @@ internal fun TorrentCardContent(
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(Modifier.fillMaxWidth(.90f).widthIn(max = 820.dp).padding(vertical = 24.dp)
             .tvDialogPanel().testTag("title-card").padding(20.dp)) {
-            val compact = maxHeight < 420.dp
+            val compact = phonePortrait() || maxHeight < 420.dp
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    if (settings.isEnabled && details.name.isNotBlank()) {
+                    if (!phonePortrait() && settings.isEnabled && details.name.isNotBlank()) {
                         val width = if (compact) 90.dp else 128.dp
                         TorrentPoster(item, services, settings, Modifier.size(width, width * 1.5f), detail = true)
                     }
@@ -229,8 +230,10 @@ internal fun TorrentCardContent(
                         if (facts.isNotBlank()) TvScreenLabel(facts, 15, TvScreenColors.secondaryText, maxLines = 2)
                     }
                 }
+                val phone = phonePortrait()
+                if (phone) TitleButton("Открыть в TorrServe", Modifier.fillMaxWidth().focusRequester(focus), primary = true, onClick = play)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TitleButton("Открыть в TorrServe", Modifier.focusRequester(focus), primary = true, onClick = play)
+                    if (!phone) TitleButton("Открыть в TorrServe", Modifier.focusRequester(focus), primary = true, onClick = play)
                     TitleButton("Ещё", Modifier.testTag("title-more")) { more = true }
                     TitleButton("Назад", onClick = close)
                 }

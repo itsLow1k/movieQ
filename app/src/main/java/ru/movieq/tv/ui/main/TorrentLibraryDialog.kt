@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.phoneScroll
 import java.text.Collator
 import java.util.Locale
 import androidx.compose.foundation.focusGroup
@@ -145,10 +147,10 @@ internal fun TorrentLibraryDialog(
                 .focusProperties { down = activeTab }, onClose = onDismiss)
             Column(Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.phoneScroll(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LibrarySection.entries.forEach { section ->
                         val count = entries.count(section::includes)
-                        TvScreenButton("${section.label} ($count)", Modifier.weight(1f).height(48.dp)
+                        TvScreenButton("${section.label} ($count)", (if (phonePortrait()) Modifier.widthIn(min = 100.dp, max = 200.dp) else Modifier.weight(1f)).height(48.dp)
                             .focusRequester(tabs.getValue(section))
                             .onFocusChanged {
                                 if (it.isFocused && initialized) {
@@ -181,8 +183,8 @@ internal fun TorrentLibraryDialog(
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvScreenButton(activeFolder?.name ?: "Папки", Modifier.weight(1f).height(48.dp)
+                Row(Modifier.phoneScroll(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvScreenButton(activeFolder?.name ?: "Папки", (if (phonePortrait()) Modifier.widthIn(min = 100.dp, max = 200.dp) else Modifier.weight(1f)).height(48.dp)
                         .focusRequester(foldersButton).onFocusChanged { if (it.isFocused) listUp = foldersButton }.focusProperties {
                             up = tabs.getValue(LibrarySection.ALL)
                             if (selected != null) down = listFocus
@@ -191,11 +193,11 @@ internal fun TorrentLibraryDialog(
                         ALL_GENRES -> "Жанры"
                         NO_GENRE -> "Без жанра"
                         else -> navigation.genre
-                    }, Modifier.weight(1f).height(48.dp).focusRequester(genreButton).onFocusChanged { if (it.isFocused) listUp = genreButton }.focusProperties {
+                    }, (if (phonePortrait()) Modifier.widthIn(min = 100.dp, max = 200.dp) else Modifier.weight(1f)).height(48.dp).focusRequester(genreButton).onFocusChanged { if (it.isFocused) listUp = genreButton }.focusProperties {
                         up = tabs.getValue(LibrarySection.FAVORITES)
                         if (selected != null) down = listFocus
                     }, sectionSelected = navigation.genre != ALL_GENRES, showDisclosure = true) { choosingGenre = true }
-                    TvScreenButton(navigation.sort.shortLabel, Modifier.weight(1f).height(48.dp)
+                    TvScreenButton(navigation.sort.shortLabel, (if (phonePortrait()) Modifier.widthIn(min = 100.dp, max = 200.dp) else Modifier.weight(1f)).height(48.dp)
                         .focusRequester(sortButton).onFocusChanged { if (it.isFocused) listUp = sortButton }.focusProperties {
                             up = tabs.getValue(sortUp)
                             if (selected != null) down = listFocus
@@ -391,13 +393,13 @@ private fun LibraryDetails(
             weight = FontWeight.SemiBold, maxLines = 2)
         TvScreenLabel(details, 14, TvScreenColors.secondaryText, maxLines = 2)
         if (compact) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                TvScreenButton("Открыть", Modifier.weight(1f).height(42.dp).focusRequester(detailsFocus)
+            Row(Modifier.phoneScroll(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                TvScreenButton("Открыть", (if (phonePortrait()) Modifier else Modifier.weight(1f)).height(42.dp).focusRequester(detailsFocus)
                     .then(returnToList), primary = true, onClick = onOpen)
                 TvScreenButton(if (entry.favorite) "Убрать" else "В избранное",
-                    Modifier.weight(1.2f).height(42.dp).then(returnToList), onClick = onFavorite)
-                TvScreenButton("Статус и папки", Modifier.weight(1.2f).height(42.dp).then(returnToList), onClick = onManage)
-                TvScreenButton("Удалить", Modifier.weight(1f).height(42.dp).then(returnToList), onClick = onRemove)
+                    (if (phonePortrait()) Modifier else Modifier.weight(1.2f)).height(42.dp).then(returnToList), onClick = onFavorite)
+                TvScreenButton("Статус и папки", (if (phonePortrait()) Modifier else Modifier.weight(1.2f)).height(42.dp).then(returnToList), onClick = onManage)
+                TvScreenButton("Удалить", (if (phonePortrait()) Modifier else Modifier.weight(1f)).height(42.dp).then(returnToList), onClick = onRemove)
             }
         } else {
             Spacer(Modifier.weight(1f))

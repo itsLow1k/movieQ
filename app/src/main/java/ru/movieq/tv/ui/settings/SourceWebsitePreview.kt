@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.phoneScroll
+import androidx.compose.ui.layout.onSizeChanged
 import android.annotation.SuppressLint
 import androidx.core.net.toUri
 import android.graphics.Bitmap
@@ -97,6 +100,9 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
         if (!panelVisible) panelVisible = true
         else browser?.let { if (it.canGoBack()) it.goBack() else finish(null) } ?: finish(null)
     }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val phone = phonePortrait()
+        var panelHeight by remember { mutableStateOf(0) }
+        val density = androidx.compose.ui.platform.LocalDensity.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         Box(Modifier.fillMaxSize().background(TvScreenColors.background).testTag("source-website-preview")) {
@@ -230,7 +236,9 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                         }.also { browser = view }
                     }
                 },
-                modifier = Modifier.fillMaxSize().testTag("source-website-webview"),
+                modifier = Modifier.fillMaxSize()
+                    .padding(bottom = if (phone && panelVisible) with(density) { panelHeight.toDp() } else 0.dp)
+                    .testTag("source-website-webview"),
                 onRelease = { host ->
                     val view = host.getChildAt(0) as? WebView ?: return@AndroidView
                     cursor.detach(view)
@@ -243,7 +251,8 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
             )
             if (panelVisible) {
                 Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp)
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .then(if (phone) Modifier.onSizeChanged { panelHeight = it.height } else Modifier.padding(24.dp))
                         .tvDialogPanel()
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                         .testTag("source-website-controls")
@@ -258,8 +267,8 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        TvActionButton("Готово — проверить вход", Modifier.weight(1f).height(52.dp)
+                    Row(Modifier.fillMaxWidth().phoneScroll(), horizontalArrangement = Arrangement.spacedBy(if (phone) 8.dp else 16.dp)) {
+                        TvActionButton("Готово — проверить вход", (if (phone) Modifier else Modifier.weight(1f)).height(52.dp)
                             .focusRequester(close).testTag("source-website-close")) {
                             val page = browser?.url?.toHttpUrlOrNull()
                             val target = page?.let { HdRezkaSite.pageOrigin(it.toString()) }
@@ -269,7 +278,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                                 else -> finish(page)
                             }
                         }
-                        TvActionButton("Заполнить и войти", Modifier.weight(1f).height(52.dp).testTag("hdrezka-website-prefill")) {
+                        TvActionButton("Заполнить и войти", (if (phone) Modifier else Modifier.weight(1f)).height(52.dp).testTag("hdrezka-website-prefill")) {
                             val view = browser
                             val origin = pageOrigin?.takeIf { knownOrigin || it == mirror }
                             when {
@@ -282,13 +291,13 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                                 }
                             }
                         }
-                        TvActionButton("Обновить", Modifier.weight(1f).height(52.dp)) {
+                        TvActionButton("Обновить", (if (phone) Modifier else Modifier.weight(1f)).height(52.dp)) {
                             browser?.let {
                                 error = null
                                 it.reload()
                             }
                         }
-                        TvActionButton("Назад", Modifier.weight(1f).height(52.dp).testTag("source-website-back")) {
+                        TvActionButton("Назад", (if (phone) Modifier else Modifier.weight(1f)).height(52.dp).testTag("source-website-back")) {
                             browser?.let { if (it.canGoBack()) it.goBack() else finish(null) }
                         }
                     }
@@ -298,7 +307,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                     TvScreenLabel(destination, 14, Color(AppColors.TEXT_SECONDARY), maxLines = 1, align = TextAlign.Center)
                     TvScreenLabel(error ?: if (loading) "Загружаем сайт…" else "Войдите на сайте. Если появится капча — сначала пройдите её.",
                         14, Color(AppColors.TEXT_SECONDARY), maxLines = 2, align = TextAlign.Center)
-                    TvScreenLabel("↑ — скрыть кнопки и перейти к сайту · Назад — вернуть кнопки", 15,
+                    if (!phone) TvScreenLabel("↑ — скрыть кнопки и перейти к сайту · Назад — вернуть кнопки", 15,
                         Color(AppColors.TEXT_SECONDARY), align = TextAlign.Center)
                 }
             } else {

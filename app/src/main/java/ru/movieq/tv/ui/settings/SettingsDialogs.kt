@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.touchDevice
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -65,7 +67,8 @@ import ru.movieq.tv.ui.theme.tvDialogPanel
 internal data class Choice(val label: String, val value: String)
 internal data class ChoiceRequest(val title: String, val description: String, val selected: String,
     val choices: List<Choice>, val showCancel: Boolean = true, val descriptionMaxLines: Int = 3,
-    val onCancel: () -> Unit = {}, val scrollDescription: Boolean = false, val select: (String) -> Unit)
+    val onCancel: () -> Unit = {}, val scrollDescription: Boolean = false,
+    val content: (@Composable () -> Unit)? = null, val select: (String) -> Unit)
 internal data class EditorRequest(val title: String, val description: String, val initial: String,
     val password: Boolean = false, val number: Boolean = false,
     val validate: (String) -> String? = { null }, val save: (String) -> Unit)
@@ -79,7 +82,7 @@ internal fun SettingsChoiceDialog(request: ChoiceRequest, onDismiss: () -> Unit)
         request.onCancel()
     }
     Dialog(onDismissRequest = cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.widthIn(max = 540.dp).fillMaxWidth(.78f).heightIn(max = 470.dp)
+        Column(Modifier.widthIn(max = 540.dp).fillMaxWidth(if (phonePortrait()) .96f else .78f).heightIn(max = 470.dp)
             .tvDialogPanel().padding(TvLayout.panelPadding),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TvScreenLabel(request.title, 26, TvScreenColors.text, weight = FontWeight.SemiBold)
@@ -104,6 +107,7 @@ internal fun SettingsChoiceDialog(request: ChoiceRequest, onDismiss: () -> Unit)
                 if (request.description.isNotBlank()) SettingsText(request.description, maxLines = request.descriptionMaxLines)
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
             }
+            request.content?.invoke()
             Column(optionsModifier,
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 request.choices.forEach { option ->
@@ -139,7 +143,7 @@ internal fun SettingsEditorDialog(request: EditorRequest, onDismiss: () -> Unit)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicTextField(text, { text = it; error = null }, singleLine = true,
                 visualTransformation = if (request.password && !visible) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = if (request.number) KeyboardType.Number else if (request.password) KeyboardType.Password else KeyboardType.Text, imeAction = ImeAction.Done, showKeyboardOnFocus = false),
+                keyboardOptions = KeyboardOptions(keyboardType = if (request.number) KeyboardType.Number else if (request.password) KeyboardType.Password else KeyboardType.Text, imeAction = ImeAction.Done, showKeyboardOnFocus = touchDevice()),
                 keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); saveButton.requestFocus() }),
                 textStyle = TextStyle(color = color(AppColors.TEXT_PRIMARY), fontSize = 18.sp), cursorBrush = SolidColor(TvScreenColors.accent),
                 modifier = Modifier.weight(1f).focusRequester(field).onFocusChanged { focused = it.isFocused }

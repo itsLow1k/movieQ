@@ -36,6 +36,20 @@ class StatsTest(unittest.TestCase):
         msg = f"POST\n/v1/count\n{minute}\n{nonce}\n".encode() + body
         return f"v1.{minute}.{nonce}." + hmac.digest(bytes(32), msg, "sha256").hex()
 
+    def test_installation_shares(self):
+        day = date(2026, 12, 28)
+        for bucket in ("phone", "tablet", "tv", "box", "tvunknown", "other"):
+            self.assertTrue(d.valid("device", bucket, 1))
+        for bad in (b"device:phone:2", b"device:Pixel:1", b"device:tv.RU:1"):
+            self.assertFalse(d.ingest(bad, day))
+        self.assertTrue(d.ingest(b"device:phone:1", day - timedelta(days=1)))
+        for body in (b"device:tv:1", b"device:box:1", b"device:box:1", b"actions:launch:99"):
+            self.assertTrue(d.ingest(body, day))
+        page = d.dashboard(day, 1).decode()
+        self.assertIn("Телевизоры</span><b>1 · 33,3 %", page)
+        self.assertIn('2 · 66,7 %</b></div><meter value="2" max="3"', page)
+        self.assertIn("1 · 25,0 %", d.dashboard(day, 7).decode())
+
     def test_replay(self):
         body = b"actions:launch:1"
         header = self.signed(body)
@@ -175,11 +189,20 @@ class StatsTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT * FROM totals ORDER BY metric").fetchall(),
                                  [(day.isoformat(), "actions", "search", 7), (day.isoformat(), "region", "RU", 1)])
             page = d.dashboard(day, 7).decode()
-            self.assertIn("Другие", page)
-            self.assertNotIn(">RU<", page)
-            for _ in range(4):
-                d.ingest(b"region:RU:1", day)
-            self.assertIn(">RU<", d.dashboard(day, 7).decode())
+            self.assertIn(f'data:image/svg+xml;base64,{d.FLAGS["RU"]}">Россия</span><b>1</b>', page)
             d.ingest(b"actions:launch:1", day + timedelta(days=365))
             with closing(d.connect()) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM totals").fetchone()[0], 1)
+
+    def test_regions_shown_separately_for_selected_period(self):
+        day = date(2026, 12, 28)
+        for offset in range(5):
+            self.assertTrue(d.ingest(b"region:RU:1", day - timedelta(days=offset)))
+        self.assertTrue(d.ingest(b"region:BY:1", day))
+        self.assertTrue(d.ingest(b"region:KZ:1", day - timedelta(days=7)))
+        page = d.dashboard(day, 7).decode()
+        self.assertIn('>Россия</span><b>5</b>', page)
+        self.assertIn(f'data:image/svg+xml;base64,{d.FLAGS["BY"]}">Беларусь</span><b>1</b>', page)
+        self.assertNotIn("Другие", page)
+        self.assertNotIn("Казахстан", page)
+        self.assertIn(">Казахстан</span><b>1</b>", d.dashboard(day, 30).decode())

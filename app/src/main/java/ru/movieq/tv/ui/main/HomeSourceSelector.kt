@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +46,7 @@ internal fun HomeSourceSelector(
             outlined = true, actionLabel = "Выбрать источник поиска", onClick = onOpen) { ink, _ ->
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HomeLabel("Источник поиска: ${source.label}", 14, ink, weight = FontWeight.Medium, maxLines = 1)
+                HomeLabel(if (phonePortrait()) source.label else "Источник поиска: ${source.label}", 14, ink, weight = FontWeight.Medium, maxLines = 1)
                 HomeGlyph(HomeIcon.CHEVRON, ink, Modifier.width(16.dp))
             }
         }

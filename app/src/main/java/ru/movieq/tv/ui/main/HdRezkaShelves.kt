@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.ui.common.phonePortrait
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -247,7 +248,7 @@ private fun ShelfCatalogue(
                 TitleButton("Назад", onClick = close)
                 HomeLabel(home.feature.label, 22, TvScreenColors.text, Modifier.weight(1f))
             }
-            LazyVerticalGrid(GridCells.Fixed(6), Modifier.fillMaxSize().testTag("catalogue-grid"), state = grid,
+            LazyVerticalGrid(GridCells.Fixed(if (phonePortrait()) 2 else 6), Modifier.fillMaxSize().testTag("catalogue-grid"), state = grid,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 itemsIndexed(titles, key = { _, title -> title.url.toString() }) { index, title ->

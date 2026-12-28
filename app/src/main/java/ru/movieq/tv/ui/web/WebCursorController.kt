@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.web
 
+import ru.movieq.tv.ui.common.isTouchDevice
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
@@ -98,7 +99,17 @@ class WebCursorController(private val context: Context) {
         targetWebView = target
         nativeNavigationMode = true
         controlPanel = panel
-        if (panel != null) addReturnHint(host)
+        if (panel != null && context.isTouchDevice()) {
+            // Reserve the panel's actual height so the last field on the page stays reachable.
+            panel.addOnLayoutChangeListener { _, _, top, _, _, _, _, _, _ ->
+                val params = target.layoutParams as FrameLayout.LayoutParams
+                val bottom = (host.height - top).coerceAtLeast(0)
+                if (params.bottomMargin != bottom) {
+                    params.bottomMargin = bottom
+                    target.layoutParams = params
+                }
+            }
+        } else if (panel != null) addReturnHint(host)
         host.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener)
         updateVisibility()
         (cursorView.parent as? ViewGroup)?.removeView(cursorView)

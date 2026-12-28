@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.ui.common.DetailPanels
 import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -132,8 +133,8 @@ internal fun AddressSourcesDialog(
     }
 
     SourceManagerWindow(ui.title, onDismiss = { if (!saving) onDismiss() }) {
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(TvLayout.columnGap)) {
-            Column(Modifier.weight(1.5f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        DetailPanels(Modifier.weight(1f), TvLayout.columnGap) { main, side ->
+            Column(main.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (addresses.isEmpty()) {
                     SourceDialogLabel("Адресов пока нет", 20)
                     SourceDialogLabel("Добавьте адрес, чтобы начать поиск.", 17)
@@ -162,7 +163,7 @@ internal fun AddressSourcesDialog(
                 { if (!saving) onOpenSite(focused) }
             } else null
             val challenge = focused != null && displayedStatuses[focused]?.kind == Kind.CHALLENGE
-            SourceDetailsPanel(ui.detailsTitle, focused.orEmpty(), Modifier.weight(1f).fillMaxHeight().focusRequester(panelFocus)
+            SourceDetailsPanel(ui.detailsTitle, focused.orEmpty(), side.focusRequester(panelFocus)
                 .focusProperties { left = deletes[focused] ?: addFocus }.testTag("source-details-panel"),
                 onOpenSite = openSite,
                 openSiteLabel = if (challenge) "Пройти проверку на сайте" else "Открыть сайт",

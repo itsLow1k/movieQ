@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.search
 
+import ru.movieq.tv.ui.common.isTouchDevice
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.graphics.Bitmap
@@ -376,7 +377,8 @@ class SearchChallengeWebViewController(
         val panel = LinearLayout(activity)
         panel.orientation = LinearLayout.VERTICAL
         panel.gravity = Gravity.CENTER
-        panel.setPadding(UiUtils.dp(activity, 20), UiUtils.dp(activity, 14), UiUtils.dp(activity, 20), UiUtils.dp(activity, 14))
+        if (activity.isTouchDevice()) panel.setPadding(0, UiUtils.dp(activity, 6), 0, UiUtils.dp(activity, 6))
+        else panel.setPadding(UiUtils.dp(activity, 20), UiUtils.dp(activity, 14), UiUtils.dp(activity, 20), UiUtils.dp(activity, 14))
         panel.background = TvStyleHelper.panelBackground(activity)
         val info = TextView(activity).apply {
             text = message
@@ -397,10 +399,10 @@ class SearchChallengeWebViewController(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        doneButton = panelButton("Готово — показать результаты") {
+        doneButton = panelButton(if (activity.isTouchDevice()) "Результаты" else "Готово — показать результаты") {
             callback.onParseVisibleRequested(webView, currentQuery)
         }
-        closeButton = panelButton("Закрыть поиск") {
+        closeButton = panelButton(if (activity.isTouchDevice()) "Закрыть" else "Закрыть поиск") {
             close(true)
         }
         val buttonParams = LinearLayout.LayoutParams(0, UiUtils.dp(activity, 52), 1f).apply {
@@ -426,16 +428,16 @@ class SearchChallengeWebViewController(
         }
         panel.addView(info, infoParams)
         panel.addView(buttons, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        panel.addView(hint, hintParams)
+        if (!activity.isTouchDevice()) panel.addView(hint, hintParams)
         return panel
     }
 
     private fun panelButton(textValue: String, action: () -> Unit): Button = Button(activity).apply {
         text = textValue
-        textSize = 16f
+        textSize = if (activity.isTouchDevice()) 14f else 16f
         isAllCaps = false
         isFocusable = true
-        isFocusableInTouchMode = true
+        isFocusableInTouchMode = !activity.isTouchDevice()
         TvStyleHelper.styleFocusableButton(this)
         setOnClickListener { action() }
         setOnKeyListener { _, keyCode, event ->

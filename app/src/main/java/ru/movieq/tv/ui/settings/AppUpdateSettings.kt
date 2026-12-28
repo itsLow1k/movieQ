@@ -100,20 +100,26 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
                         scrollDescription = true, onCancel = back) { back() }
                 }
                 "skip" -> decline()
-                "download" -> runTask("Скачиваем movieQ…", "Не удалось скачать обновление", FailureAt.DOWNLOAD) {
-                    Metrics.hit(Metric.DOWNLOAD)
-                    val apk = try {
-                        MovieQRelease.download(activity, asset)
-                    } catch (cancel: kotlinx.coroutines.CancellationException) {
-                        throw cancel
-                    } catch (error: Exception) {
-                        Metrics.hit(Metric.UPDATE_ERROR)
-                        throw error
-                    }
-                    Metrics.hit(Metric.DOWNLOADED)
-                    showInstall(apk, asset.version)
-                }
+                "download" -> download(asset)
             }
+        }
+    }
+
+    internal fun download(asset: MovieQRelease.Asset) {
+        var progress by mutableStateOf<MovieQRelease.Progress>(MovieQRelease.Progress.Connecting)
+        runTask("Обновление movieQ до ${asset.version}", "Не удалось скачать обновление", FailureAt.DOWNLOAD,
+            content = { UpdateProgress(asset.size, progress) }) {
+            Metrics.hit(Metric.DOWNLOAD)
+            val apk = try {
+                MovieQRelease.download(activity, asset) { progress = it }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Metrics.hit(Metric.UPDATE_ERROR)
+                throw error
+            }
+            Metrics.hit(Metric.DOWNLOADED)
+            showInstall(apk, asset.version)
         }
     }
 
@@ -153,9 +159,14 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         }
     }
 
-    private fun runTask(title: String, errorTitle: String, at: FailureAt, task: suspend () -> Unit) {
+    private fun runTask(
+        title: String, errorTitle: String, at: FailureAt,
+        content: @Composable () -> Unit = { UpdateConnection() },
+        task: suspend () -> Unit
+    ) {
         work?.cancel()
-        showMessage(title, "Подключение к GitHub", button = "Отмена")
+        dialog = ChoiceRequest(title, "", "cancel", listOf(Choice("Отмена", "cancel")),
+            showCancel = false, content = content) {}
         work = scope.launch {
             try {
                 task()
@@ -171,9 +182,9 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         }
     }
 
-    private fun showMessage(title: String, description: String, button: String = "Закрыть", descriptionMaxLines: Int = 3) {
-        dialog = ChoiceRequest(title, description, "close", listOf(Choice(button, "close")),
-            showCancel = false, descriptionMaxLines = descriptionMaxLines) {}
+    private fun showMessage(title: String, description: String) {
+        dialog = ChoiceRequest(title, description, "close", listOf(Choice("Закрыть", "close")),
+            showCancel = false) {}
     }
 
     private fun showAction(title: String, description: String, button: String, action: () -> Unit) {

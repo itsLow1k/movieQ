@@ -1,5 +1,11 @@
 package ru.movieq.tv.ui.hdrezka
 
+import ru.movieq.tv.ui.common.phonePortrait
+import ru.movieq.tv.ui.common.touchDevice
+import ru.movieq.tv.ui.common.touchInsets
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import ru.movieq.tv.ui.common.phoneScroll
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.LinearEasing
@@ -326,7 +332,14 @@ internal class HdRezkaRemoteControls(
         return true
     }
 
-    private fun changeVolume(direction: Int) {
+    fun seekToFraction(fraction: Float) {
+        if (!canSeek()) return
+        actionCount++
+        seekTarget = null
+        player.seekTo((player.duration * fraction.coerceIn(0f, 1f)).toLong())
+    }
+
+    fun changeVolume(direction: Int) {
         val next = (volumePercent + direction * VOLUME_STEP_PERCENT).coerceIn(0, 100)
         if (next == volumePercent) return
         player.volume = next / 100f
@@ -387,16 +400,18 @@ internal fun HdRezkaPlaybackOverlay(
     val timelineFocused = controls.row == TIMELINE
     val accent = TvScreenColors.accent
     val secondary = TvScreenColors.secondaryText
-    val adjustmentsVisible = controls.row >= 0
+    val touch = touchDevice()
+    val portrait = phonePortrait()
+    val adjustmentsVisible = controls.row >= 0 || portrait
     val gradientMidpoint = TvScreenColors.background.copy(alpha = if (adjustmentsVisible) .38f else .60f)
     val gradientBottom = if (adjustmentsVisible) TvScreenColors.background.copy(alpha = .55f) else TvScreenColors.videoPanel
-    Box(modifier.testTag("hdrezka-playback-overlay")) {
+    Box(modifier.touchInsets().testTag("hdrezka-playback-overlay")) {
         if (!controls.settingsOpen) Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(
                 Brush.verticalGradient(
                     0f to Color.Transparent, .27f to gradientMidpoint, 1f to gradientBottom
                 )
-            ).padding(start = 36.dp, end = 36.dp, top = 27.dp, bottom = 21.dp),
+            ).padding(horizontal = if (touch) 12.dp else 36.dp).padding(top = 27.dp, bottom = 21.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -409,11 +424,24 @@ internal fun HdRezkaPlaybackOverlay(
             val commands = controls.availableCommands(episodeActions)
             val focusedCommand = controls.command.takeIf { it in commands } ?: PlaybackCommand.TOGGLE
             Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("hdrezka-transport"),
+                Modifier.fillMaxWidth().phoneScroll().padding(vertical = 4.dp).testTag("hdrezka-transport"),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 commands.forEach { action ->
                     val volume = action == PlaybackCommand.VOLUME
+                    if (volume && portrait) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            for (step in listOf(-1, 1)) {
+                                if (step == 1) VolumeIndicator(controls.volumePercent, Color.White)
+                                Box(Modifier.size(44.dp).clickable(enabled = controls.canChangeVolume) {
+                                    controls.changeVolume(step)
+                                }, contentAlignment = Alignment.Center) {
+                                    TrackText(if (step < 0) "−" else "+", 22, color = Color.White)
+                                }
+                            }
+                        }
+                        return@forEach
+                    }
                     if (volume || (action == PlaybackCommand.SETTINGS && !controls.showVolume)) Spacer(Modifier.weight(1f))
                     val focused = transportFocused && action == focusedCommand
                     val editing = volume && controls.volumeEditing
@@ -458,7 +486,13 @@ internal fun HdRezkaPlaybackOverlay(
                     label = "seek cursor"
                 )
                 Canvas(
-                    Modifier.fillMaxWidth().height(24.dp).testTag("hdrezka-playback-timeline")
+                    Modifier.fillMaxWidth().height(if (touch) 40.dp else 24.dp).testTag("hdrezka-playback-timeline")
+                        .then(if (touch && !changingStream) Modifier.pointerInput(controls) {
+                            detectTapGestures { point ->
+                                val inset = 10.dp.toPx()
+                                controls.seekToFraction((point.x - inset) / (size.width - 2 * inset).coerceAtLeast(1f))
+                            }
+                        } else Modifier)
                         .semantics { selected = timelineFocused; contentDescription = "Шкала воспроизведения" }
                         .background(if (timelineFocused) accent.copy(alpha = .10f) else Color.Transparent,
                             RoundedCornerShape(8.dp))
@@ -502,7 +536,7 @@ internal fun HdRezkaPlaybackOverlay(
                         transportFocused -> "OK ${focusedCommand.label(playing)}   ↓ Шкала"
                         else -> "← → Перемотка   ↑ Управление   ↓ Настройки"
                     }
-                    TrackText(hint, 13, color = secondary)
+                    if (!touch) TrackText(hint, 13, color = secondary)
                 }
             }
             if (adjustmentsVisible) PlaybackAdjustmentRows(adjustments, controls, secondary, enabled = !changingStream)
@@ -523,7 +557,8 @@ internal fun HdRezkaPlaybackOverlay(
             ) {
                 TrackText("Настройки", 22, weight = FontWeight.SemiBold)
                 PlaybackAdjustmentRows(adjustments, controls, secondary, enabled = !changingStream)
-                TrackText("↑↓  Выбор   ·   ←→ или OK  Изменить", 13, color = secondary, lines = 2)
+                if (touch) TrackText("Готово", 16, Modifier.clickable { controls.back() }.padding(10.dp), color = accent)
+                else TrackText("↑↓  Выбор   ·   ←→ или OK  Изменить", 13, color = secondary, lines = 2)
                 status?.let { TrackText(it, 14, color = accent, lines = 2) }
             }
         }
@@ -638,6 +673,8 @@ private fun PlaybackAdjustmentRows(
             val toggle = if (item.toggle) {
                 Modifier.focusProperties { canFocus = false }
                     .toggleable(choice == 1, enabled = enabled, role = Role.Switch) { item.apply(if (it) 1 else 0) }
+            } else if (touchDevice() && item.values.size > 1) {
+                Modifier.clickable(enabled = enabled) { item.apply((choice + 1) % item.values.size) }
             } else Modifier
             Row(
                 Modifier.fillMaxWidth().semantics(mergeDescendants = true) { selected = focused }
