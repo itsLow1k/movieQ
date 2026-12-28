@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -27,6 +28,18 @@ val defaultKinopoiskKey = providers.environmentVariable("RUTORRENT_KINOPOISK_KEY
     ?: posterDefaults.getProperty("kinopoiskApiKey", "")
 require(defaultKinopoiskKey.length <= 4096 && defaultKinopoiskKey.all { it.code in 33..126 }) { "Invalid default poster credential" }
 
+// Keep the document order and normalization identical to TermsActivity.readDocuments.
+val legalDocuments = listOf("LICENSE", "docs/PRIVACY.md").map { rootProject.layout.projectDirectory.file(it) }
+val legalText = legalDocuments.joinToString("\n\n") { document ->
+    providers.fileContents(document).asText.get().removePrefix("\uFEFF").replace("\r\n", "\n")
+}
+val legalDigest = MessageDigest.getInstance("SHA-256").digest(legalText.toByteArray())
+    .joinToString("") { "%02x".format(it) }
+
+val reportKey = providers.environmentVariable("MOVIEQ_REPORT_KEY").orNull
+    ?: File(gradle.gradleUserHomeDir, "movieq-count.key").takeIf { it.isFile }?.readText()?.trim().orEmpty()
+require(reportKey.isEmpty() || reportKey.matches(Regex("[0-9a-f]{64}")))
+
 android {
     namespace = "ru.movieq.tv"
     compileSdk {
@@ -34,6 +47,7 @@ android {
     }
 
     defaultConfig {
+        buildConfigField("String", "REPORT_KEY", "\"$reportKey\"")
         applicationId = "ru.movieq.tv"
         minSdk = 23
         targetSdk = 37
@@ -41,7 +55,8 @@ android {
         versionName = releaseVersion.getProperty("versionName")
         buildConfigField("String", "DEFAULT_KINOPOISK_API_KEY", "\"" + defaultKinopoiskKey.replace("\\", "\\\\").replace("\"", "\\\"") + "\"")
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "LEGAL_DOCUMENTS_SHA256", "\"$legalDigest\"")
+        testInstrumentationRunner = "ru.movieq.tv.MovieQTestRunner"
     }
 
     signingConfigs {
@@ -109,6 +124,11 @@ android {
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava) {
+            because("Media3 requests an older Guava affected by GHSA-xxph-c9ww-hj94")
+        }
+    }
     coreLibraryDesugaring(libs.desugar.jdk.nio)
     implementation(libs.jsoup)
     implementation(libs.androidx.media3.exoplayer)
@@ -122,6 +142,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.androidx.webkit)
@@ -134,8 +155,7 @@ dependencies {
 }
 
 val legalAssets = tasks.register<Sync>("prepareLegalAssets") {
-    from(rootProject.file("LICENSE"))
-    from(rootProject.file("docs/PRIVACY.md"))
+    from(legalDocuments)
     into(layout.buildDirectory.dir("generated/legalAssets"))
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/legalAssets").get().asFile)

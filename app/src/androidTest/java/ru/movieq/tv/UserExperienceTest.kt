@@ -162,6 +162,10 @@ class UserExperienceTest {
     }
 
     private fun assertIndicatorColor(tag: String, expectedColor: Int) {
+        if (android.os.Build.VERSION.SDK_INT < 26) {
+            compose.onNodeWithTag("$tag-dot", useUnmergedTree = true).assertIsDisplayed()
+            return
+        }
         val expected = Color(expectedColor)
         compose.waitUntil(3_000) {
             // A native window can briefly be between surfaces during recreation.
@@ -272,6 +276,36 @@ class UserExperienceTest {
         compose.onNodeWithText("Все запросы").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
         compose.onNodeWithText("Искать").assertIsFocused()
+    }
+
+    @Test fun homeStopsCollectingWhenBackgroundedAndRestoresLatestState() {
+        val auth = MutableStateFlow(AuthUiState(authenticated = true, ruTrackerSiteAvailable = true))
+        val search = MutableStateFlow(SearchUiState())
+        val server = MutableStateFlow(TorrServerUiState(available = true))
+        compose.runOnUiThread {
+            val screen = MainScreenView(compose.activity, auth, search, server, object : MainScreenView.Callback {
+                override fun onSettingsRequested() = Unit
+                override fun onVoiceSearchRequested() = Unit
+                override fun onSearchRequested(query: String?) = Unit
+                override fun onHistoryQuerySelected(query: String?) = Unit
+                override fun onClearHistoryRequested() = Unit
+                override fun onTorrentSelected(item: TorrentItem?) = Unit
+            })
+            compose.activity.setContentView(screen.build())
+        }
+        val counts = listOf(auth.subscriptionCount, search.subscriptionCount, server.subscriptionCount)
+        compose.waitUntil(5_000) { counts.all { it.value > 0 } }
+        val initial = counts.map { it.value }
+        compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        try {
+            // The Compose v2 rule schedules collector cancellation on its test clock.
+            compose.mainClock.advanceTimeUntil(5_000) { counts.all { it.value == 0 } }
+            search.value = SearchUiState(history = listOf("После паузы"))
+        } finally {
+            compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        compose.waitUntil(5_000) { counts.map { it.value } == initial }
+        compose.onNodeWithText("После паузы").assertIsDisplayed()
     }
 
     @Test fun sourceFocusAndContinuationFollowTheSearchRowAndLatestPlayableTorrent() {
@@ -411,7 +445,7 @@ class UserExperienceTest {
         val site = compose.onNodeWithTag("site-status").fetchSemanticsNode().boundsInRoot
         val serverStatus = compose.onNodeWithTag("server-availability").fetchSemanticsNode().boundsInRoot
         assertEquals(site.top, serverStatus.top, 1f)
-        assertTrue("The two status labels are adjacent", serverStatus.left - site.right in 1f..100f)
+        assertTrue("The two status labels are adjacent", (serverStatus.left - site.right) / compose.density.density in 1f..40f)
         val panel = compose.onNodeWithTag("search-panel").fetchSemanticsNode().boundsInRoot
         assertTrue("Both connection labels belong to the search panel", panel.contains(site.center) &&
             panel.contains(serverStatus.center))

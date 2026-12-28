@@ -10,6 +10,7 @@ class SessionRepository(private val appPreferences: AppPreferences) {
         val cookies: String = "",
         val userAgent: String = defaultUserAgent()
     ) {
+        override fun toString() = "SessionData(••••)"
         fun hasCookies(): Boolean = cookies.isNotEmpty()
     }
 
@@ -17,15 +18,12 @@ class SessionRepository(private val appPreferences: AppPreferences) {
         val login: String = "",
         val password: String = ""
     ) {
+        override fun toString() = "RuTrackerCredentials(••••)"
         fun hasAnyValue(): Boolean = login.isNotEmpty() || password.isNotEmpty()
     }
 
     val ruTrackerSite = appPreferences.ruTrackerSite
     private val sessionManager = RuTrackerSessionManager(appPreferences)
-
-    fun initializeCookieManager() {
-        CookieManager.getInstance().setAcceptCookie(true)
-    }
 
     fun getCurrentCookies(): String = sessionManager.getRuTrackerCookies()
 

@@ -481,20 +481,37 @@ internal class HdRezkaClient(
         val request = Request.Builder().url(url).header("Accept", "text/html").apply {
             if (ajax) header("X-Requested-With", "XMLHttpRequest")
         }.build()
-        val document = Jsoup.parse(
-            bytes(request, inspectHtml = true, loginNavigation = loginNavigation).inputStream(), null, url.toString()
-        )
-        HdRezkaParser.accessProblem(document)?.let { throw HdRezkaAccessException(it) }
-        return document
+        return readResponse(request, loginNavigation) { body, code, redirect ->
+            val document = Jsoup.parse(body.inputStream(), null, url.toString())
+            HdRezkaParser.accessProblem(document)?.let { throw HdRezkaAccessException(it) }
+            if (code == 401) throw HdRezkaAccessException(HdRezkaSite.LOGIN_REQUIRED)
+            if (redirect != null) {
+                if (!HdRezkaSite.isSameOrigin(origin, redirect.toString())) {
+                    if (HdRezkaSite.pageOrigin(redirect.toString()) != null) throw HdRezkaRedirect(redirect)
+                    throw IOException("HDRezka вернула некорректный адрес перенаправления")
+                }
+                if (Regex("/(?:login|signin|sign-in|auth)(?:[/.]|$)", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(redirect.encodedPath)
+                ) throw HdRezkaAccessException(HdRezkaSite.LOGIN_REQUIRED)
+            }
+            document
+        }
     }
 
     private suspend fun bytes(
         request: Request,
-        inspectHtml: Boolean = false,
         loginNavigation: Boolean = false,
         calls: Call.Factory = http,
         onSetCookies: ((List<String>) -> Unit)? = null
-    ): ByteArray {
+    ): ByteArray = readResponse(request, loginNavigation, calls, onSetCookies) { body, _, _ -> body }
+
+    private suspend fun <T> readResponse(
+        request: Request,
+        loginNavigation: Boolean,
+        calls: Call.Factory = http,
+        onSetCookies: ((List<String>) -> Unit)? = null,
+        parse: (ByteArray, Int, HttpUrl?) -> T
+    ): T {
         val address = request.url.toString()
         if (!HdRezkaSite.isSameOrigin(origin, address) &&
             !(loginNavigation && request.method == "GET" && HdRezkaSite.pageOrigin(address) != null)
@@ -513,20 +530,8 @@ internal class HdRezkaClient(
                 throw HdRezkaRedirect(redirect)
             }
             val body = response.body.readLimitedBytes(4 * 1024 * 1024) { IOException("Ответ HDRezka слишком большой") }
-            if (inspectHtml) {
-                HdRezkaParser.accessProblem(Jsoup.parse(body.inputStream(), null, request.url.toString()))
-                    ?.let { throw HdRezkaAccessException(it) }
-                if (response.code == 401) throw HdRezkaAccessException(HdRezkaSite.LOGIN_REQUIRED)
-                if (redirect != null) {
-                    if (!HdRezkaSite.isSameOrigin(origin, redirect.toString())) {
-                        if (HdRezkaSite.pageOrigin(redirect.toString()) != null) throw HdRezkaRedirect(redirect)
-                        throw IOException("HDRezka вернула некорректный адрес перенаправления")
-                    }
-                    if (Regex("/(?:login|signin|sign-in|auth)(?:[/.]|$)", RegexOption.IGNORE_CASE)
-                            .containsMatchIn(redirect.encodedPath)
-                    ) throw HdRezkaAccessException(HdRezkaSite.LOGIN_REQUIRED)
-                }
-            }
+            // Inspect login/challenge pages before classifying a generic HTTP error.
+            val result = parse(body, response.code, redirect)
             if (!response.isSuccessful) {
                 val status = when {
                     response.code == 401 -> "Требуется вход"
@@ -536,12 +541,12 @@ internal class HdRezkaClient(
                 }
                 throw HdRezkaHttpException(response.code, "$status · HTTP " + response.code)
             }
-            body
+            result
         }
     }
 }
 
-private class HdRezkaHttpException(val code: Int, message: String) : IOException(message)
+internal class HdRezkaHttpException(val code: Int, message: String) : IOException(message)
 
 internal fun searchHdRezkaMirrors(
     origins: List<HttpUrl>,

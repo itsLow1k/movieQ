@@ -1,5 +1,9 @@
 package ru.movieq.tv.ui.hdrezka
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.FailureKind
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.Metric
 import android.content.Context
 import android.content.res.ColorStateList
 import android.os.SystemClock
@@ -25,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -167,7 +172,7 @@ internal fun HdRezkaPlaybackScreen(
         }
     }
     var zoom by remember(player) { mutableStateOf(false) }
-    var speed by remember(player) { mutableStateOf(player.playbackParameters.speed) }
+    var speed by remember(player) { mutableFloatStateOf(player.playbackParameters.speed) }
     var tracks by remember(player) { mutableStateOf(player.currentTracks) }
     val progress = remember(context) { HdRezkaProgress(context) }
     val savedPosition = remember(player) { playback.progressKey?.let(progress::position) ?: 0L }
@@ -175,6 +180,7 @@ internal fun HdRezkaPlaybackScreen(
         mutableStateOf(savedPosition.takeIf { it == 0L || playback.continueWatching })
     }
     var pendingRestart by remember(player) { mutableStateOf(false) }
+    var preparingSince by remember(player) { mutableStateOf(0L) }
     var mediaReady by remember(player) { mutableStateOf(false) }
     fun saveProgress() {
         val progressKey = currentPlayback.progressKey ?: return
@@ -232,6 +238,7 @@ internal fun HdRezkaPlaybackScreen(
         mediaReady = false
         player.setMediaItem(item, position)
         player.playWhenReady = resume
+        preparingSince = android.os.SystemClock.elapsedRealtime()
         player.prepare()
     }
 
@@ -259,13 +266,17 @@ internal fun HdRezkaPlaybackScreen(
     suspend fun <T : Any> resolveStream(failure: String, load: suspend () -> T): T? {
         try {
             val result = withTimeoutOrNull(remainingSwitchTime()) { load() }
-            if (result == null) report("Время ожидания потока истекло")
+            if (result == null) {
+                Metrics.failure(FailureAt.STREAM, reason = FailureKind.TIMEOUT)
+                report("Время ожидания потока истекло")
+            }
             return result
         } catch (error: CancellationException) {
             throw error
         } catch (error: HdRezkaPremiumRequiredException) {
             report(error.message.orEmpty())
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Metrics.failure(FailureAt.STREAM, error)
             report(failure)
         }
         return null
@@ -376,6 +387,7 @@ internal fun HdRezkaPlaybackScreen(
                     if (resumeAfterSwitch != null) finishSwitch()
                 }
                 if (playbackState == Player.STATE_READY) {
+                    if (!mediaReady) Metrics.videoReady(preparingSince)
                     mediaReady = true
                     if (pendingRestart) {
                         if (currentPlayback.progressKey == playback.progressKey) {
@@ -388,7 +400,12 @@ internal fun HdRezkaPlaybackScreen(
                 if (playbackState == Player.STATE_ENDED) saveProgress()
             }
 
-            override fun onPlayerError(error: PlaybackException) = recoverStream()
+            override fun onPlayerError(error: PlaybackException) {
+                Metrics.hit(Metric.PLAYER_ERROR)
+                val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
+                Metrics.failure(FailureAt.PLAYER, error, media = error.errorCode, http = http ?: 0)
+                recoverStream()
+            }
         }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
@@ -416,7 +433,8 @@ internal fun HdRezkaPlaybackScreen(
             back.requestFocus()
         }
     }
-    val trackNames = remember(context) { DefaultTrackNameProvider(context.resources) }
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val trackNames = remember(resources) { DefaultTrackNameProvider(resources) }
     val changingStream = resumeAfterSwitch != null
     val selectedTranslation = loadingTranslation ?: stream.translation
     val episodeActions: Map<PlaybackCommand, () -> Unit> = buildMap {

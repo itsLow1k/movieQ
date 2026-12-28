@@ -25,6 +25,8 @@ import ru.movieq.tv.BuildConfig
 import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
 
+internal class UpdateHttpException(val code: Int, message: String) : IllegalStateException(message)
+
 internal object MovieQRelease {
     const val PACKAGE = "ru.movieq.tv"
     private const val REPOSITORY = "itsLow1k/movieQ"
@@ -52,10 +54,10 @@ internal object MovieQRelease {
         }
     }
 
-    suspend fun check(declinedVersion: String? = null): Asset? {
+    suspend fun check(declinedVersion: String? = null): Asset? = withContext(Dispatchers.Default) {
         val latest = JSONObject(githubJson("$RELEASES_URL/latest", 512 * 1024))
-        val asset = selectAsset(latest, BuildConfig.VERSION_NAME, declinedVersion) ?: return null
-        return withReleaseHistory(asset, BuildConfig.VERSION_NAME) { page ->
+        val asset = selectAsset(latest, BuildConfig.VERSION_NAME, declinedVersion) ?: return@withContext null
+        withReleaseHistory(asset, BuildConfig.VERSION_NAME) { page ->
             JSONArray(githubJson("$RELEASES_URL?per_page=100&page=$page", 4 * 1024 * 1024))
         }
     }
@@ -199,9 +201,9 @@ internal object MovieQRelease {
     }
 
     private fun requireSuccess(code: Int) {
-        check(code in 200..299) {
+        if (code !in 200..299) throw UpdateHttpException(code,
             if (code == 404) "Выпуск или APK movieQ недоступен на GitHub." else "GitHub вернул ошибку HTTP $code."
-        }
+        )
     }
 
     private fun checkPackage(context: Context, apk: File, version: String) {

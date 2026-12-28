@@ -1,6 +1,7 @@
 package ru.movieq.tv.data.source.hdrezka
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import java.io.IOException
@@ -16,9 +17,34 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
+import ru.movieq.tv.data.poster.PosterCache
 import ru.movieq.tv.data.poster.PosterImageCodec
+import ru.movieq.tv.domain.poster.posterDigest
 
-internal class HdRezkaPosterLoader {
+internal class HdRezkaPosterLoader(
+    private val disk: PosterCache? = null,
+    private val now: () -> Long = SystemClock::elapsedRealtime
+) {
+    private var failures = 0
+    private var retryAt = 0L
+
+    // Reserve one HTTPS probe on the first cache miss after five minutes.
+    @Synchronized private fun preferHttp(): Boolean {
+        if (failures < 2) return false
+        if (now() < retryAt) return true
+        retryAt = now() + 300_000L
+        return false
+    }
+
+    @Synchronized private fun recordFallback() {
+        failures++
+        retryAt = now() + 300_000L
+    }
+
+    @Synchronized private fun httpsAvailable() {
+        failures = 0
+    }
+
     private val cache = object : LruCache<HttpUrl, Bitmap>(10 * 1024 * 1024) {
         override fun sizeOf(key: HttpUrl, value: Bitmap): Int = value.byteCount
     }
@@ -38,17 +64,52 @@ internal class HdRezkaPosterLoader {
             }
         }
 
-    private suspend fun download(url: HttpUrl, page: HttpUrl, client: HdRezkaClient): Bitmap? =
+    private suspend fun download(url: HttpUrl, page: HttpUrl, client: HdRezkaClient): Bitmap? {
+        val fallback = HdRezkaSite.cleartextPosterFallback(url)
+        val key = if (disk != null && (fallback != null || HdRezkaSite.isCleartextPoster(url))) {
+            posterDigest(url.encodedPath)
+        } else null
+        if (key != null) {
+            disk?.get(key)?.bytes?.let {
+                try {
+                    return PosterImageCodec.decode(it)
+                } catch (_: IOException) {
+                    // Replace a damaged thumbnail after downloading it again.
+                }
+            }
+        }
+        val bitmap = fetchWithFallback(url, fallback, page, client) ?: return null
+        if (key != null) try {
+            disk?.put(key, PosterImageCodec.compactBitmap(bitmap), 7 * 86_400_000L)
+        } catch (_: IOException) {
+            // Encoding a thumbnail is optional.
+        }
+        return bitmap
+    }
+
+    private suspend fun fetchWithFallback(
+        url: HttpUrl, fallback: HttpUrl?, page: HttpUrl, client: HdRezkaClient
+    ): Bitmap? {
+        val httpFirst = fallback != null && preferHttp()
+        if (httpFirst) fetchHttp(checkNotNull(fallback), page, client)?.let { return it }
+        return try {
+            fetchPoster(url, page, client).also { if (fallback != null) httpsAvailable() }
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            Log.d("HdRezkaPoster", "${url.host}: ${error.javaClass.simpleName}")
+            if (fallback == null || httpFirst || (error !is InterruptedIOException &&
+                error !is ConnectException && error !is NoRouteToHostException)) return null
+            fetchHttp(fallback, page, client)?.also { recordFallback() }
+        }
+    }
+
+    private suspend fun fetchHttp(url: HttpUrl, page: HttpUrl, client: HdRezkaClient): Bitmap? =
         try {
             fetchPoster(url, page, client)
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             Log.d("HdRezkaPoster", "${url.host}: ${error.javaClass.simpleName}")
-            val fallback = HdRezkaSite.cleartextPosterFallback(url)
-            if (fallback != null && (error is InterruptedIOException || error is ConnectException ||
-                    error is NoRouteToHostException)) {
-                download(fallback, page, client)
-            } else null
+            null
         }
 
     private suspend fun fetchPoster(url: HttpUrl, page: HttpUrl, client: HdRezkaClient): Bitmap? {

@@ -111,6 +111,7 @@ private suspend fun checkHdRezkaSearch(client: HdRezkaClient): AvailabilityResul
 internal suspend fun findAvailableHdRezkaDomain(
     current: String,
     addresses: List<String>,
+    budgetMs: Long = 15_000L,
     check: suspend (String) -> AddressAvailability<String> = { address ->
         val session = HdRezkaSession(shareBrowserCookies = false)
         checkHdRezkaDomain(address, inspectBrowser = { null }) { HdRezkaClient(it, session = session) }
@@ -118,16 +119,22 @@ internal suspend fun findAvailableHdRezkaDomain(
 ): AddressAvailability<String> {
     var restricted: AddressAvailability<String>? = null
     var firstFailure: AvailabilityResult? = null
-    for (address in (listOf(current) + (addresses - current)).distinct()) {
-        currentCoroutineContext().ensureActive()
-        val checked = check(address)
-        val status = checked.status
-        currentCoroutineContext().ensureActive()
-        if (status.available == true && status.problem == null) return checked
-        if (status.available == true && restricted == null) restricted = AddressAvailability(address, status)
-        if (firstFailure == null) firstFailure = status
+    // Bound guest probes as a group. The selected site's session has its own 9 s check.
+    val publicMirror = withTimeoutOrNull(budgetMs) {
+        for (address in (listOf(current) + addresses).distinct()) {
+            currentCoroutineContext().ensureActive()
+            val checked = check(address)
+            currentCoroutineContext().ensureActive()
+            val status = checked.status
+            if (status.available == true && status.problem == null) return@withTimeoutOrNull checked
+            if (status.available == true && restricted == null) restricted = AddressAvailability(address, status)
+            if (firstFailure == null) firstFailure = status
+        }
+        null
     }
-    return restricted ?: AddressAvailability(null, firstFailure ?: AvailabilityResult(false, "Нет доменов HDRezka"))
+    return publicMirror ?: restricted ?: AddressAvailability(
+        null, firstFailure ?: AvailabilityResult(false, "Таймаут проверки HDRezka")
+    )
 }
 
 internal suspend fun checkRuTrackerAddresses(

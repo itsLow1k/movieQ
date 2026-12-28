@@ -39,6 +39,9 @@ internal class SourceSettingsDialogs(
     private val interaction: RuTrackerInteraction get() = readInteraction()
     var interactionSaving by mutableStateOf(false)
         private set
+    private var recoveryOpen by mutableStateOf(false)
+    private var openingServers: kotlinx.coroutines.Job? = null
+    private var selectedServer by mutableStateOf<RuTrackerInteraction?>(null)
     private var jacRedServersOpen by mutableStateOf(false)
     private var ruTrackerDomainsOpen by mutableStateOf(false)
     val isRuTrackerDomainsOpen: Boolean get() = ruTrackerDomainsOpen
@@ -50,10 +53,30 @@ internal class SourceSettingsDialogs(
 
     fun showJacRedServers() {
         if (interaction.mode != SourceSearchMode.JACRED) return
-        jacRedServers = preferences.getJacRedServers()
-        hiddenJacRedServers = preferences.getHiddenJacRedServers()
-        activeJacRedCheck = checkSelectedJacRedServer()
-        jacRedServersOpen = true
+        openingServers?.cancel()
+        openingServers = scope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) {
+                    preferences.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED) to preferences.getJacRedServers()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (withContext(Dispatchers.IO) { preferences.canResetJacRed() }) {
+                    recoveryOpen = true
+                } else {
+                    Toast.makeText(activity, "Не удалось перенести профили JacRed. Исходные данные сохранены.",
+                        Toast.LENGTH_LONG).show()
+                }
+                return@launch
+            }
+            if (interaction.mode != SourceSearchMode.JACRED) return@launch
+            selectedServer = loaded.first
+            jacRedServers = loaded.second
+            hiddenJacRedServers = preferences.getHiddenJacRedServers()
+            activeJacRedCheck = checkSelectedJacRedServer()
+            jacRedServersOpen = true
+        }
     }
 
     fun showSourceServers() {
@@ -66,18 +89,23 @@ internal class SourceSettingsDialogs(
 
     fun closeIfOpen(): Boolean = when {
         ruTrackerDomainsOpen -> { ruTrackerDomainsOpen = false; true }
-        jacRedServersOpen -> { jacRedServersOpen = false; true }
+        openingServers?.isActive == true -> { openingServers?.cancel(); true }
+        recoveryOpen || jacRedServersOpen -> { reset(); true }
         else -> false
     }
 
     fun reset() {
+        openingServers?.cancel()
+        recoveryOpen = false
+        selectedServer = null
+        jacRedServers = emptyList()
         jacRedServersOpen = false
         ruTrackerDomainsOpen = false
     }
 
     @Composable
     fun Content(auth: AuthUiState) {
-        val current = interaction
+        val current = selectedServer ?: interaction
         if (ruTrackerDomainsOpen) RuTrackerDomainsDialog(site, ruTrackerDomains, hiddenRuTrackerDomains,
             check = checkRuTrackerDomain,
             auth = auth,
@@ -114,6 +142,28 @@ internal class SourceSettingsDialogs(
                 ruTrackerDomainsOpen = false
                 restoreAccountFocus("domain")
             })
+        if (recoveryOpen) SourceDeleteWindow(
+            "Не удалось прочитать профили JacRed", "Сохранённые адреса и ключи недоступны.",
+            "Вернитесь назад и повторите попытку. Если ключ устройства утрачен, можно сбросить профили JacRed.",
+            "При сбросе все сохранённые серверы JacRed и их ключи будут удалены.", interactionSaving, "Сбросить",
+            onDismiss = { recoveryOpen = false; restoreAccountFocus("jacRedUrl") },
+            onDelete = {
+                interactionSaving = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { preferences.resetUnreadableJacRed() }
+                        recoveryOpen = false
+                        onApiServerChanged(SourceSearchMode.JACRED, true)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        Toast.makeText(activity, "Не удалось сбросить профили JacRed", Toast.LENGTH_LONG).show()
+                    } finally {
+                        interactionSaving = false
+                    }
+                }
+            }
+        )
         if (jacRedServersOpen) JacRedServersDialog(current, jacRedServers, hiddenJacRedServers,
             activeCheck = activeJacRedCheck,
             onRetryCurrent = { activeJacRedCheck = checkSelectedJacRedServer() },
@@ -127,7 +177,7 @@ internal class SourceSettingsDialogs(
                     jacRedServersOpen = false
                     onApiServerChanged(SourceSearchMode.JACRED, false)
                 } else {
-                    jacRedServers = preferences.getJacRedServers()
+                    jacRedServers = withContext(Dispatchers.IO) { preferences.getJacRedServers() }
                     hiddenJacRedServers = preferences.getHiddenJacRedServers()
                 }
                 activeDeleted
@@ -139,7 +189,7 @@ internal class SourceSettingsDialogs(
             },
             onAdded = { profile -> saveInteraction(current.copy(jacRedUrl = profile.url, jacRedApiKey = profile.apiKey), showServers = true) },
             onDismiss = {
-                jacRedServersOpen = false
+                reset()
                 if (!interactionSaving) restoreAccountFocus("jacRedUrl")
             })
     }
@@ -151,7 +201,7 @@ internal class SourceSettingsDialogs(
     }
 
     private fun saveInteraction(settings: RuTrackerInteraction, showServers: Boolean = false) {
-        if (settings == interaction || interactionSaving) return
+        if (settings == selectedServer || interactionSaving) return
         interactionSaving = true
         scope.launch {
             try {

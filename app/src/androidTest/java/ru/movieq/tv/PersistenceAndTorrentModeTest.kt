@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.ViewModelStore
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -56,6 +58,22 @@ class PersistenceAndTorrentModeTest {
         try { block(prefs, vm, store) } finally {
             instrumentation.runOnMainSync { owner.clear() }
             root.deleteRecursively()
+        }
+    }
+
+    @Test fun startupShowsValidRowsWithoutRewritingDamagedHistory() = isolated { _, vm, store ->
+        val key = stringPreferencesKey("launched_torrents")
+        val raw = """[null,{"title":"Local","url":"https://example.test/1"}]"""
+        runBlocking {
+            store.edit { it[key] = raw }
+            instrumentation.runOnMainSync { vm.loadLastSearchResultsIfNeeded() }
+            withTimeout(5_000) {
+                val state = vm.searchState.first { it.library.isNotEmpty() }
+                assertEquals("Local", state.library.single().item.title)
+                assertFalse(state.libraryLoading)
+                assertTrue(vm.errors.first().contains("Часть медиатеки"))
+            }
+            assertEquals(raw, store.data.value[key])
         }
     }
 

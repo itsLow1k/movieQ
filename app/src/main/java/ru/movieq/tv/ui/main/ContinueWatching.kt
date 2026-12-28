@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +35,7 @@ internal fun continueWatchingHeight(compact: Boolean) = if (compact) 108.dp else
 @Composable
 internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compact: Boolean,
                               actionModifier: Modifier, index: Int, count: Int, onContinue: () -> Unit) {
-    val settings by loader.settings.collectAsState()
+    val settings by loader.settings.collectAsStateWithLifecycle()
     val ink = TvScreenColors.text
     val position = playbackTime(viewing.position)
     val ratio = if (viewing.duration > 0) (viewing.position.toFloat() / viewing.duration).coerceIn(0f, 1f) else null

@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import android.view.Gravity
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +57,7 @@ class OfflineSearchDebugActivity : ComponentActivity() {
             override fun focusWebContent() = search.getChallengeWebView()?.requestFocus() == true
             override fun focusSiblingPanelButton(forward: Boolean) = Unit
         })
+        onBackPressedDispatcher.addCallback(this) { handleBack() }
         localView = WebView(this).apply {
             settings.blockNetworkLoads = true
             settings.blockNetworkImage = true
@@ -98,13 +100,17 @@ class OfflineSearchDebugActivity : ComponentActivity() {
 
     fun nativeNavigation(): Boolean = field(cursor, "nativeNavigationMode") as Boolean
 
+    private fun handleBack() {
+        when {
+            search.isChallengeShowing() -> if (!cursor.returnToPanelOnBack()) search.closeChallenge(true)
+            search.isResultsShowing() -> if (!search.handleResultsBackPressed()) search.closeResults()
+            else -> finish()
+        }
+    }
+
     // Like MainActivity, this test host must forward the public Activity key hook.
     @Suppress("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (::search.isInitialized && event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && search.isChallengeShowing()) {
-            if (!cursor.returnToPanelOnBack()) search.closeChallenge(true)
-            return true
-        }
         if (::cursor.isInitialized && cursor.handleGlobalKey(event)) return true
         return super.dispatchKeyEvent(event)
     }

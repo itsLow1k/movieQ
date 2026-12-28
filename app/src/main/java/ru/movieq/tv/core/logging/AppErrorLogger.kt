@@ -1,5 +1,8 @@
 package ru.movieq.tv.core.logging
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.Metric
 import android.content.Context
 import android.util.Log
 import java.io.File
@@ -81,6 +84,8 @@ object AppErrorLogger {
     fun installGlobalHandler() {
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching { Metrics.hit(Metric.CRASH) }
+            Metrics.failure(FailureAt.CRASH, throwable)
             log(
                 tag = TAG,
                 message = "Uncaught exception in thread '${thread.name}'",

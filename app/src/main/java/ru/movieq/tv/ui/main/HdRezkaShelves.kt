@@ -51,6 +51,8 @@ import ru.movieq.tv.data.settings.HdRezkaContentSettings
 import ru.movieq.tv.data.settings.HdRezkaFeature
 import ru.movieq.tv.data.source.hdrezka.HdRezkaCataloguePage
 import ru.movieq.tv.data.source.hdrezka.HdRezkaClient
+import androidx.compose.ui.platform.LocalContext
+import ru.movieq.tv.data.poster.PosterServices
 import ru.movieq.tv.data.source.hdrezka.HdRezkaPosterLoader
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
 import ru.movieq.tv.data.source.hdrezka.HdRezkaTitle
@@ -103,7 +105,7 @@ internal fun hdRezkaShelves(settings: HdRezkaContentSettings): List<HdRezkaShelf
     val origin = remember(settings.origin) { HdRezkaSite.origin(settings.origin) } ?: return emptyList()
     return key(origin) {
         val client = remember { HdRezkaClient(origin) }
-        val posters = remember { HdRezkaPosterLoader() }
+        val posters = PosterServices.get(LocalContext.current).hdRezkaLoader
         features.map { feature ->
             key(feature) {
                 val shelf = remember { HdRezkaShelf(feature, client, posters) }

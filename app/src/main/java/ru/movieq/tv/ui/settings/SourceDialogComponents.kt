@@ -43,6 +43,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import ru.movieq.tv.data.settings.SourceDirectory
+import ru.movieq.tv.data.settings.SourceSearchMode
 import ru.movieq.tv.ui.common.TvScreenButton
 import ru.movieq.tv.ui.common.TvScreenLabel
 import ru.movieq.tv.ui.common.isTvConfirmKey
@@ -80,10 +82,20 @@ internal fun SourceManagerWindow(title: String, onDismiss: () -> Unit, content: 
 }
 
 @Composable
-internal fun SourceManagerActions(addLabel: String, addFocus: FocusRequester, onAdd: () -> Unit, onRetry: () -> Unit,
-    onClose: () -> Unit) {
+internal fun SourceManagerActions(addLabel: String, addFocus: FocusRequester, source: SourceSearchMode,
+    onAdd: (String) -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
+    val directory by SourceDirectory.suggestions.collectAsState()
+    val addresses = directory[source].orEmpty()
+    var picker by remember { mutableStateOf<ChoiceRequest?>(null) }
+    picker?.let { request -> SettingsChoiceDialog(request) { picker = null } }
     Row(Modifier.fillMaxWidth().testTag("source-manager-actions"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        TvScreenButton(addLabel, Modifier.width(190.dp).height(48.dp).focusRequester(addFocus), primary = true, onClick = onAdd)
+        TvScreenButton(addLabel, Modifier.width(190.dp).height(48.dp).focusRequester(addFocus), primary = true) { onAdd("") }
+        if (addresses.isNotEmpty()) {
+            TvScreenButton("Список movieQ", Modifier.height(48.dp)) {
+                picker = ChoiceRequest("Серверы " + source.label, "Выберите адрес и подтвердите его в редакторе.",
+                    addresses.first(), addresses.map { Choice(it, it) }, select = onAdd)
+            }
+        }
         TvScreenButton("Проверить доступность", Modifier.widthIn(min = 180.dp).height(48.dp), onClick = onRetry)
         Spacer(Modifier.weight(1f))
         TvScreenButton("Закрыть", Modifier.width(108.dp).height(48.dp), onClick = onClose)

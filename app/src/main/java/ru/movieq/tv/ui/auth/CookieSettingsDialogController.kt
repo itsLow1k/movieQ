@@ -113,7 +113,16 @@ class CookieSettingsDialogController(
         if (!currentCookies.isNullOrEmpty() && !currentUserAgent.isNullOrEmpty()) return
         scope.launch {
             if (cookieSettingsContainer == null) return@launch
-            if (currentCookies.isNullOrEmpty()) cookiesInput.setText(sessionRepository.getSavedCookiesAsync())
+            if (currentCookies.isNullOrEmpty()) {
+                try {
+                    val saved = sessionRepository.getSavedCookiesAsync()
+                    if (cookiesInput.text.isEmpty()) cookiesInput.setText(saved)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    Toast.makeText(activity, "Не удалось прочитать cookies RuTracker", Toast.LENGTH_LONG).show()
+                }
+            }
             if (currentUserAgent.isNullOrEmpty()) userAgentInput.setText(sessionRepository.getSavedUserAgentAsync())
         }
     }

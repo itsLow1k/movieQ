@@ -85,6 +85,14 @@ class SearchChallengeWebViewController(
     }
 
     private fun pageClient(): WebViewClient = object : WebViewClient() {
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            if (view === webView) {
+                destroyWebView(rendererGone = true)
+                callback.onError(currentQuery, "WebView закрылся. Повторите поиск.")
+            }
+            return true
+        }
+
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
             if (!request.isForMainFrame && loadingPolicy.skipStaticResource(request.url.toString())) {
                 return android.webkit.WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(ByteArray(0)))
@@ -150,20 +158,30 @@ class SearchChallengeWebViewController(
     fun getDoneButton(): Button? = doneButton
     fun getCloseButton(): Button? = closeButton
 
-    @SuppressLint("SetJavaScriptEnabled")
+    private fun createSearchView(query: String?, userAgent: String?): WebView? = try {
+        WebView(activity).also { view ->
+            webView = view
+            onWebViewCreated(view)
+            configureWebView(userAgent)
+            view.webViewClient = pageClient()
+        }
+    } catch (failure: RuntimeException) {
+        AppErrorLogger.log("SearchChallengeWebViewController", "Cannot initialize WebView", failure)
+        destroyWebView()
+        callback.onError(query, "Не удалось открыть WebView. Проверьте системный WebView.")
+        null
+    }
+
     fun startHiddenSearch(query: String?, userAgent: String?, sortMode: Int = ru.movieq.tv.domain.search.TorrentSortMode.SEEDS) {
         destroyWebView()
         loadingPolicy.beginHiddenSearch()
         searchSortMode = sortMode
         currentQuery = query
-        val view = WebView(activity).also { webView = it }
-        onWebViewCreated(view)
+        val view = createSearchView(query, userAgent) ?: return
         view.visibility = View.VISIBLE
         view.alpha = 0f
         view.isFocusable = false
         view.isFocusableInTouchMode = false
-        configureWebView(userAgent)
-        view.webViewClient = pageClient()
         root.addView(
             view,
             FrameLayout.LayoutParams(
@@ -174,7 +192,7 @@ class SearchChallengeWebViewController(
         try {
             view.loadUrl(urlBuilder.buildSearchUrl(query.orEmpty(), searchSortMode))
         } catch (e: Exception) {
-            AppErrorLogger.log("SearchChallengeWebViewController", "Failed to start hidden search for query='$query'", e)
+            AppErrorLogger.log("SearchChallengeWebViewController", "Failed to start hidden search", e)
             destroyWebView()
             callback.onError(query, e.message)
         }
@@ -189,13 +207,12 @@ class SearchChallengeWebViewController(
         currentQuery = query
         val hadWebView = webView != null
         if (webView == null) {
-            webView = WebView(activity).also(onWebViewCreated)
-            configureWebView(userAgent)
-            webView?.webViewClient = pageClient()
+            val view = createSearchView(query, userAgent) ?: return
             try {
-                webView?.loadUrl(urlBuilder.buildSearchUrl(query.orEmpty(), searchSortMode))
+                view.loadUrl(urlBuilder.buildSearchUrl(query.orEmpty(), searchSortMode))
             } catch (e: Exception) {
-                AppErrorLogger.log("SearchChallengeWebViewController", "Failed to open challenge page for query='$query'", e)
+                AppErrorLogger.log("SearchChallengeWebViewController", "Failed to open challenge page", e)
+                destroyWebView()
                 callback.onError(query, message.orEmpty() + "\n" + e.message)
                 return
             }
@@ -230,11 +247,10 @@ class SearchChallengeWebViewController(
             )
         )
         c.addView(panel, buildTvControlPanelParams())
-        webView?.let { webCursorController.attach(c, it) }
-        webCursorController.useNativeNavigationByDefault()
+        webView?.let { webCursorController.attach(c, it, panel) }
         root.addView(c, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         callback.onVisibilityChanged(true)
-        c.post { doneButton?.requestFocus() }
+        c.post { if (container === c) webCursorController.focusControlPanel() }
         Toast.makeText(activity, "При необходимости пройдите проверку и нажмите \"Готово — показать результаты\"", Toast.LENGTH_LONG).show()
     }
 
@@ -293,7 +309,7 @@ class SearchChallengeWebViewController(
         )
     }
 
-    fun destroyWebView() {
+    fun destroyWebView(rendererGone: Boolean = false) {
         callback.onVisibilityChanged(false)
         stopResultProbes()
         val view = webView ?: return
@@ -314,8 +330,10 @@ class SearchChallengeWebViewController(
         runCatching {
             val parent = view.parent as? ViewGroup
             webCursorController.detach(view)
-            view.stopLoading()
-            view.webViewClient = WebViewClient()
+            if (!rendererGone) {
+                view.stopLoading()
+                view.webViewClient = WebViewClient()
+            }
             parent?.removeView(view)
             view.destroy()
         }.onFailure { AppErrorLogger.log("SearchChallengeWebViewController", "Failed to destroy search webview", it) }

@@ -48,8 +48,7 @@ class RuTrackerParserScriptTest {
     }
 
     @Test
-    fun exportsRuntimeLifecycleScriptWhenRequested() {
-        if (System.getenv("RUTORRENT_EXPORT_FETCH_SCRIPT") != "1") return
+    fun exportsRuntimeLifecycleScriptsForNodeTests() {
         val site = RuTrackerSite.DEFAULT
         val script = RuTrackerParser(site).buildPaginatedFetchScript(
             "run-A", listOf(50, 100).map { site.searchUrlPrefix + "x&start=$it" },

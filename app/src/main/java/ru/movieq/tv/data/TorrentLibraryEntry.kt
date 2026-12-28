@@ -14,7 +14,8 @@ data class LibraryFolder(val id: String, val name: String)
 
 internal data class TorrentLibrary(
     val entries: List<TorrentLibraryEntry>,
-    val folders: List<LibraryFolder>
+    val folders: List<LibraryFolder>,
+    val incomplete: Boolean = false
 )
 
 data class TorrentLibraryEntry(

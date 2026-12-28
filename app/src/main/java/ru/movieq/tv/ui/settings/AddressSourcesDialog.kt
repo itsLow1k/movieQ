@@ -29,6 +29,7 @@ import ru.movieq.tv.ui.theme.AppColors
 import ru.movieq.tv.ui.theme.TvLayout
 
 internal data class AddressSourceUi(
+    val source: ru.movieq.tv.data.settings.SourceSearchMode,
     val title: String,
     val addLabel: String,
     val deleteLabel: String,
@@ -50,7 +51,6 @@ internal fun AddressSourcesDialog(
     onSelect: (String) -> Unit, onDismiss: () -> Unit,
     check: suspend (String) -> RuTrackerDomainStatus,
     onAdded: (String) -> Unit = onSelect,
-    onChallenge: ((String) -> Unit)? = null,
     currentStatus: RuTrackerDomainStatus? = null,
     onRetryCurrent: () -> Unit = {},
     onOpenSite: ((String) -> Unit)? = null,
@@ -58,6 +58,7 @@ internal fun AddressSourcesDialog(
 ) {
     var revision by remember { mutableIntStateOf(0) }
     var statuses by remember { mutableStateOf<Map<String, RuTrackerDomainStatus>>(emptyMap()) }
+    var initialAddress by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<String?>(null) }
@@ -159,22 +160,22 @@ internal fun AddressSourcesDialog(
             }
             val openSite = if (onOpenSite != null && focused != null) {
                 { if (!saving) onOpenSite(focused) }
-            } else if (onChallenge != null && focused != null && displayedStatuses[focused]?.kind == Kind.CHALLENGE) {
-                { if (!saving) onChallenge(focused) }
             } else null
+            val challenge = focused != null && displayedStatuses[focused]?.kind == Kind.CHALLENGE
             SourceDetailsPanel(ui.detailsTitle, focused.orEmpty(), Modifier.weight(1f).fillMaxHeight().focusRequester(panelFocus)
                 .focusProperties { left = deletes[focused] ?: addFocus }.testTag("source-details-panel"),
                 onOpenSite = openSite,
-                openSiteLabel = if (onOpenSite != null) "Открыть сайт" else "Пройти проверку на сайте",
-                openSiteHint = if (onOpenSite != null) "Открыть сайт — нажмите OK" else
-                    "Чтобы пройти проверку, выделите это поле и нажмите OK.") {
+                openSiteLabel = if (challenge) "Пройти проверку на сайте" else "Открыть сайт",
+                openSiteHint = if (challenge) "Чтобы пройти проверку, выделите это поле и нажмите OK."
+                    else "Открыть сайт — нажмите OK") {
                 focused?.let { SourceDialogLabel(displayedStatuses[it]?.label ?: "Проверяем…", 16) }
                 SourceDialogLabel(ui.details, 16, maxLines = Int.MAX_VALUE)
             }
         }
         error?.let { SourceDialogLabel(it, 14) }
         if (saving) SourceDialogLabel("Сохраняем…", 14)
-        SourceManagerActions(ui.addLabel, addFocus, onAdd = { if (!saving) { error = null; adding = true } },
+        SourceManagerActions(ui.addLabel, addFocus, ui.source,
+            onAdd = { if (!saving) { error = null; initialAddress = it; adding = true } },
             onRetry = {
                 if (!saving) {
                     onRetryCurrent()
@@ -186,7 +187,7 @@ internal fun AddressSourcesDialog(
             SourceDialogFocus(target, focusRevision)
         }
     }
-    if (adding) AddressEditor(ui, error, saving, onDismiss = { if (!saving) {
+    if (adding) AddressEditor(ui, initialAddress, error, saving, onDismiss = { if (!saving) {
         adding = false; error = null; restoreAdd = true; restoreDelete = null; focusRevision++
     } }) {
         if (!saving) { error = null; pendingSelection = it }
@@ -201,8 +202,8 @@ internal fun AddressSourcesDialog(
 }
 
 @Composable
-private fun AddressEditor(ui: AddressSourceUi, error: String?, saving: Boolean, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    val text = rememberTextFieldState()
+private fun AddressEditor(ui: AddressSourceUi, initialAddress: String, error: String?, saving: Boolean, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    val text = rememberTextFieldState(initialAddress)
     var validation by remember { mutableStateOf<String?>(null) }
     val field = remember { FocusRequester() }
     val save = remember { FocusRequester() }

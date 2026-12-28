@@ -193,6 +193,33 @@ class SourceAvailabilityTest {
         assertEquals(AddressAvailability("https://mirror.example/", AvailabilityResult(true, null)), result)
     }
 
+    @Test fun hdRezkaDeadlineKeepsLoginAndCancelsPendingMirrors() = runBlocking {
+        val calls = mutableListOf<String>()
+        val login = AvailabilityResult(true, HdRezkaSite.LOGIN_REQUIRED)
+        val result = findAvailableHdRezkaDomain("active", listOf("active", "slow", "unused"), budgetMs = 100) {
+            calls += it
+            if (it != "active") kotlinx.coroutines.awaitCancellation()
+            AddressAvailability(it, login)
+        }
+        assertEquals(listOf("active", "slow"), calls)
+        assertEquals(AddressAvailability("active", login), result)
+    }
+
+    @Test fun hdRezkaDeadlineWithoutResponseDoesNotSelectAnAddress() = runBlocking {
+        val result = findAvailableHdRezkaDomain("slow", listOf("unused"), budgetMs = 50) {
+            kotlinx.coroutines.awaitCancellation()
+        }
+        assertEquals(null, result.address)
+        assertEquals(false, result.status.available)
+    }
+
+    @Test(expected = kotlinx.coroutines.CancellationException::class)
+    fun hdRezkaPropagatesCancellation() = runBlocking<Unit> {
+        findAvailableHdRezkaDomain("active", listOf("unused")) {
+            throw kotlinx.coroutines.CancellationException("Back")
+        }
+    }
+
     @Test fun hdRezkaPrefersPublicSearchOverTheActiveDomainThatRequiresLogin() = runBlocking {
         val login = AvailabilityResult(true, HdRezkaSite.LOGIN_REQUIRED)
         val available = AvailabilityResult(true, null)

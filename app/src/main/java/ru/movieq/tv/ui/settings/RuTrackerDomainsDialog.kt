@@ -20,7 +20,7 @@ internal fun RuTrackerDomainsDialog(
     onChallenge: (RuTrackerSite) -> Unit
 ) {
     val addresses = remember(saved, hidden, current) { RuTrackerDomains.choices(saved, current.host, hidden) }
-    val ui = remember { AddressSourceUi(
+    val ui = remember { AddressSourceUi(ru.movieq.tv.data.settings.SourceSearchMode.HTML,
         title = "Домены RuTracker", addLabel = "Добавить домен", deleteLabel = "Удалить домен",
         editorDescription = "Введите домен, например rutracker.net.",
         detailsTitle = "Доступ к RuTracker",
@@ -35,7 +35,7 @@ internal fun RuTrackerDomainsDialog(
         onSelect = { onSelect(requireNotNull(RuTrackerSite.fromInput(it))) }, onDismiss = onDismiss,
         check = { check(requireNotNull(RuTrackerSite.fromInput(it))) },
         onAdded = { onAdded(requireNotNull(RuTrackerSite.fromInput(it))) },
-        onChallenge = { onChallenge(requireNotNull(RuTrackerSite.fromInput(it))) },
+        onOpenSite = { onChallenge(requireNotNull(RuTrackerSite.fromInput(it))) },
         currentStatus = auth.toDomainStatus(),
         onRetryCurrent = onRetryCurrent)
 }

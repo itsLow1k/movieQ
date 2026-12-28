@@ -10,11 +10,12 @@ internal data class ApiSearchResult(val items: List<TorrentItem>, val warning: S
 
 class SearchRepository(private val preferences: AppPreferences) {
     val selectedSource: SourceSearchMode get() = preferences.selectedSource
+    internal fun migrateJacRed() = preferences.migrateJacRed()
     fun selectSource(source: SourceSearchMode) = preferences.saveSelectedSource(source)
 
     internal suspend fun searchApi(source: SourceSearchMode, query: String, origin: String, maxPages: Int): ApiSearchResult =
         when (source) {
-            SourceSearchMode.JACRED -> preferences.ruTrackerInteraction.let {
+            SourceSearchMode.JACRED -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { preferences.ruTrackerInteraction }.let {
                 val result = JacRedClient(it.jacRedUrl, it.jacRedApiKey).searchWithDiagnostics(query)
                 ApiSearchResult(result.items, result.skippedMagnets.takeIf { count -> count > 0 }?.let { count ->
                     "Пропущено раздач без поддерживаемой magnet-ссылки — $count"
@@ -48,7 +49,6 @@ class SearchRepository(private val preferences: AppPreferences) {
     suspend fun removeTorrentAsync(item: TorrentItem) = preferences.removeTorrentAsync(item)
 
     suspend fun getSavedTorrentAsync(item: TorrentItem): SavedTorrent? = preferences.getSavedTorrentAsync(item)
-    suspend fun getSavedTorrentFileAsync(item: TorrentItem) = preferences.getSavedTorrentFileAsync(item)
 
     suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent, status: WatchStatus? = null) =
         preferences.savePreparedTorrentAsync(item, content, status)

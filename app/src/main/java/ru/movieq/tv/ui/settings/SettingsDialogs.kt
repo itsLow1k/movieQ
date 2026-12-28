@@ -91,6 +91,10 @@ internal fun SettingsChoiceDialog(request: ChoiceRequest, onDismiss: () -> Unit)
                 if (scroll.maxValue > 0) SettingsText("↑↓ — прокрутить")
                 Modifier.onPreviewKeyEvent {
                     if (it.key != Key.DirectionUp && it.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                    if (request.choices.size > 1) {
+                        if (it.key == Key.DirectionDown && !scroll.canScrollForward) return@onPreviewKeyEvent false
+                        if (it.key == Key.DirectionUp && !scroll.canScrollBackward) return@onPreviewKeyEvent false
+                    }
                     if (it.type == KeyEventType.KeyDown) {
                         scroll.dispatchRawDelta(if (it.key == Key.DirectionDown) step else -step)
                     }

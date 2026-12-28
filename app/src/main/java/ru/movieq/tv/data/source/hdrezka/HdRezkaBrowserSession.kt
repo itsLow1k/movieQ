@@ -31,22 +31,30 @@ internal data class HdRezkaRenderedPage(val url: HttpUrl, val problem: String?)
 
 /** Shares the browser's domain-scoped cookies with catalogue and player requests. */
 internal object HdRezkaBrowserSession {
-    private var context: Context? = null
-    private var cookies: CookieManager? = null
+    @Volatile private var context: Context? = null
+
+    // Do not start Chromium in Application.onCreate, including before the terms screen.
+    // Publication avoids holding a lock while a WebView provider waits for the main thread.
+    private val cookies: CookieManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        try {
+            context?.let { CookieManager.getInstance().apply { setAcceptCookie(true) } }
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
     private val probePermit = Semaphore(1)
     private var visibleBrowsers = 0
     private var pendingProbe: CompletableDeferred<HdRezkaRenderedPage?>? = null
-    var userAgent: String? = null
-        private set
+    val userAgent: String? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        try {
+            context?.let(WebSettings::getDefaultUserAgent)
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
 
     fun initialize(context: Context) {
-        try {
-            cookies = CookieManager.getInstance().apply { setAcceptCookie(true) }
-            userAgent = WebSettings.getDefaultUserAgent(context)
-            this.context = context.applicationContext
-        } catch (_: RuntimeException) {
-            // HTTP search still works on devices whose WebView is unavailable.
-        }
+        this.context = context.applicationContext
     }
 
     fun load(url: HttpUrl): List<Cookie>? = cookies?.getCookie(url.toString())?.split(';')?.mapNotNull {
@@ -114,6 +122,10 @@ internal object HdRezkaBrowserSession {
                             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
                         view.webViewClient = object : WebViewClient() {
+                            @Suppress("OVERRIDE_DEPRECATION") // API 23
+                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                                HdRezkaSite.pageOrigin(url) == null
+
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 return request.isForMainFrame && HdRezkaSite.pageOrigin(request.url.toString()) == null
                             }
@@ -125,24 +137,32 @@ internal object HdRezkaBrowserSession {
                                     repeat(7) { attempt ->
                                         delay(350)
                                         if (result.isCompleted || view.url != url) return@launch
-                                        view.evaluateJavascript("""
+                                        val script = """
                                             JSON.stringify({
                                                 html: document.documentElement.outerHTML.substring(0, 2000000),
                                                 password: Array.from(document.querySelectorAll('input[type=password]')).some(e => e.getClientRects().length > 0),
                                                 catalogue: Array.from(document.querySelectorAll('.b-content__inline_item, .b-post__title')).some(e => e.getClientRects().length > 0)
                                             })
-                                        """.trimIndent()) { encoded ->
-                                            if (result.isCompleted || view.url != url) return@evaluateJavascript
-                                            val snapshot = runCatching { JSONObject(JSONTokener(encoded).nextValue() as String) }.getOrNull()
-                                            val problem = when {
-                                                snapshot == null -> null
-                                                else -> HdRezkaParser.renderedAccessProblem(Jsoup.parse(snapshot.optString("html"), url),
-                                                    snapshot.optBoolean("password"), snapshot.optBoolean("catalogue"))
-                                            }
-                                            if (problem == HdRezkaSite.LOGIN_REQUIRED ||
-                                                problem == null && snapshot?.optBoolean("catalogue") == true ||
-                                                attempt == 6 && snapshot != null
-                                            ) result.complete(HdRezkaRenderedPage(address, problem))
+                                        """.trimIndent()
+                                        val encoded = suspendCancellableCoroutine<String?> { continuation ->
+                                            view.evaluateJavascript(script) { continuation.resume(it) }
+                                        } ?: return@repeat
+                                        if (result.isCompleted || view.url != url) return@launch
+                                        val (problem, catalogue) = withContext(Dispatchers.Default) parse@{
+                                            val snapshot = runCatching { JSONObject(JSONTokener(encoded).nextValue() as String) }
+                                                .getOrNull() ?: return@parse null
+                                            val catalogue = snapshot.optBoolean("catalogue")
+                                            HdRezkaParser.renderedAccessProblem(
+                                                Jsoup.parse(snapshot.optString("html"), url),
+                                                snapshot.optBoolean("password"), catalogue
+                                            ) to catalogue
+                                        } ?: return@repeat
+                                        if (result.isCompleted || view.url != url) return@launch
+                                        if (problem == HdRezkaSite.LOGIN_REQUIRED ||
+                                            problem == null && catalogue || attempt == 6
+                                        ) {
+                                            result.complete(HdRezkaRenderedPage(address, problem))
+                                            return@launch
                                         }
                                     }
                                 }

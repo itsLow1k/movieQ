@@ -1,0 +1,24 @@
+[Unit]
+Description=movieQ aggregate statistics
+After=network.target
+
+[Service]
+User=movieq
+Group=www-data
+RuntimeDirectory=movieq
+RuntimeDirectoryMode=0750
+StateDirectory=movieq
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/movieq-auth
+WorkingDirectory=/opt/movieq
+ExecStart=/usr/bin/gunicorn --bind unix:/run/movieq/app.sock --umask 007 --workers 2 dashboard:app
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

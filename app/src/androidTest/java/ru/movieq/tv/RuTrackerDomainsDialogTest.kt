@@ -98,7 +98,7 @@ class RuTrackerDomainsDialogTest {
         show()
         val details = compose.onNodeWithTag("source-details-panel")
         val hint = compose.onNodeWithText("Чтобы пройти проверку, выделите это поле и нажмите OK.", useUnmergedTree = true)
-        details.assert(!hasClickAction())
+        details.assertHasClickAction()
         hint.assertDoesNotExist()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         hint.assertIsDisplayed()
@@ -110,6 +110,29 @@ class RuTrackerDomainsDialogTest {
             assertEquals(RuTrackerSite.LEGACY.loginUrl, openedChallenge)
             assertNull(selected)
             assertTrue(saved.isEmpty())
+        }
+    }
+
+    @Test fun unavailableDomainsOpenWithRemoteWithoutChangingSelection() {
+        compose.runOnIdle { auth = AuthUiState(ruTrackerSiteAvailable = false) }
+        show { RuTrackerDomainStatus(Kind.UNAVAILABLE, "Недоступен") }
+        for (site in listOf(RuTrackerSite.DEFAULT, RuTrackerSite.LEGACY)) {
+            compose.onNodeWithTag("domain:${site.host}").assertIsFocused().assertTextContains("Недоступен")
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            compose.onNodeWithTag("source-details-panel").assertIsFocused().assertHasClickAction()
+            compose.onNodeWithText("Открыть сайт — нажмите OK", useUnmergedTree = true).assertIsDisplayed()
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            compose.runOnIdle {
+                assertEquals(site.loginUrl, openedChallenge)
+                assertNull(selected)
+                assertTrue(saved.isEmpty())
+            }
+            if (site == RuTrackerSite.DEFAULT) {
+                press(KeyEvent.KEYCODE_DPAD_LEFT)
+                press(KeyEvent.KEYCODE_DPAD_LEFT)
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+            }
         }
     }
 
@@ -131,6 +154,7 @@ class RuTrackerDomainsDialogTest {
         val current = compose.onNodeWithTag("domain:rutracker.net")
         val details = compose.onNodeWithTag("source-details-panel")
         current.assertTextContains("Проверяем…")
+        details.assertHasClickAction()
         compose.runOnIdle {
             auth = AuthUiState(ruTrackerSiteAvailable = false, ruTrackerSiteProblem = RuTrackerAvailabilityPolicy.CLOUDFLARE)
         }
@@ -141,7 +165,7 @@ class RuTrackerDomainsDialogTest {
             auth = AuthUiState(ruTrackerSiteAvailable = true)
         }
         current.assertTextContains("Доступен")
-        details.assert(!hasClickAction())
+        details.assertHasClickAction()
         assertEquals(1, checks.get())
         assertEquals(0, currentRetries.get())
     }

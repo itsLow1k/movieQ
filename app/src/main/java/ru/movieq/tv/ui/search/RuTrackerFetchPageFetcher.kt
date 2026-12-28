@@ -173,7 +173,7 @@ class RuTrackerFetchPageFetcher(
         fun onPageError(runId: String, pageUrl: String, message: String, pagesDone: Int, totalPages: Int) {
             dispatch(runId) {
                 if (pageUrl !in activePagination?.allPageUrls.orEmpty()) return@dispatch
-                AppErrorLogger.log(TAG, "Background page failed: $message")
+                AppErrorLogger.log(TAG, "Background page failed")
                 val listener = callback
                 cancel()
                 listener?.onPageFailure()

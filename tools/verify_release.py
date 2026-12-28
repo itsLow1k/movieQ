@@ -10,6 +10,13 @@ import struct
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+# Public SHA-256 of the movieQ signing certificate, verified against 1.2.3a and 1.2.5.
+RELEASE_CERTIFICATE = "c6c1e7b78ee314322d6e335d0eb233ac1dc47c82d55cb749ea6bca151688fe37"
+
+
+def signing_fingerprint(output):
+    signers = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$", output, re.M)
+    return signers[0].lower() if len(signers) == 1 else None
 
 
 def properties(path):
@@ -84,15 +91,16 @@ def verify(apk, allow_unsigned=False, smoke=False, reference=None):
     signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
     code, certificate = run(signer, "verify", "--print-certs", apk)
     signed = code == 0
-    fingerprint = re.search(r"certificate SHA-256 digest: ([0-9a-f]+)", certificate)
+    fingerprint = signing_fingerprint(certificate)
     checks["signedOrExplicitUnsignedCandidate"] = signed or (allow_unsigned and not signature_present)
+    if signed and not smoke:
+        checks["releaseSigningCertificate"] = fingerprint == RELEASE_CERTIFICATE
     if reference and signed and not smoke:
         old_code, old_certificate = run(signer, "verify", "--print-certs", reference)
-        old_fingerprint = re.search(r"certificate SHA-256 digest: ([0-9a-f]+)", old_certificate)
-        checks["sameSigningCertificate"] = old_code == 0 and bool(fingerprint and old_fingerprint and fingerprint[1] == old_fingerprint[1])
+        checks["sameSigningCertificate"] = old_code == 0 and fingerprint is not None and fingerprint == signing_fingerprint(old_certificate)
     result = {"apk": apk.name, "applicationId": expected_id, "versionName": expected_name,
               "versionCode": int(versions["versionCode"]), "signed": signed,
-              "certificateSha256": fingerprint[1] if fingerprint else None,
+              "certificateSha256": fingerprint if signed else None,
               "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(), "checks": checks}
     failed = [name for name, passed in checks.items() if not passed]
     if failed:

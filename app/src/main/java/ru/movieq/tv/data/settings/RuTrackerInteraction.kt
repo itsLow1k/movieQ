@@ -11,6 +11,8 @@ data class RuTrackerInteraction(
     val jacRedUrl: String = ru.movieq.tv.config.JacRedServers.DEFAULT_URL,
     val jacRedApiKey: String = ""
 ) {
+    override fun toString() = "RuTrackerInteraction($mode)"
+
     fun withJacRedServer(input: String): RuTrackerInteraction {
         val normalized = if (input.isBlank()) "" else requireNotNull(normalizeApiUrl(input))
         val sameServer = normalized == normalizeApiUrl(jacRedUrl).orEmpty()

@@ -1,5 +1,6 @@
 package ru.movieq.tv.data.poster
 
+import ru.movieq.tv.data.source.hdrezka.HdRezkaPosterLoader
 import ru.movieq.tv.domain.poster.PosterSettings
 import ru.movieq.tv.domain.poster.PosterProvider
 import ru.movieq.tv.domain.poster.PosterQuery
@@ -42,6 +43,9 @@ class PosterServices private constructor(context: Context) : PosterLoader {
     private val tvmaze = PosterRepository(scope, PosterCache(File(context.cacheDir, "tvmaze-posters-v1"),
         memoryLimit = 128 * 1024, diskLimit = 1024 * 1024), { query, _ -> api.fetchTvmaze(query) })
     val problem = repository.problem
+    internal val hdRezkaLoader = HdRezkaPosterLoader(
+        PosterCache(File(context.cacheDir, "hdrezka-catalog-v1"), memoryLimit = 256 * 1024)
+    )
     private val hdRezkaPosters = PosterCache(File(context.cacheDir, "hdrezka-posters-v1"),
         memoryLimit = 256 * 1024, diskLimit = 6 * 1024 * 1024)
 

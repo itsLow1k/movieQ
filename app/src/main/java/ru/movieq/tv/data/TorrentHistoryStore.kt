@@ -1,5 +1,6 @@
 package ru.movieq.tv.data
 
+import ru.movieq.tv.config.AppConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentPayload
@@ -63,15 +64,16 @@ class TorrentHistoryStore(private val directory: File) {
         else -> TorrentStorageKind.NONE
     }
 
-    fun read(item: TorrentItem): SavedTorrent? {
+    fun read(item: TorrentItem, fileOnly: Boolean = false): SavedTorrent? {
         val key = key(item)
         val torrent = File(directory, "$key.torrent")
-        if (torrent.isFile) {
+        if (torrent.isFile && torrent.length() in 1L..AppConfig.MAX_TORRENT_SIZE_BYTES.toLong()) {
             val bytes = torrent.readBytes()
             if (RuTrackerTorrentClient.looksLikeTorrent(bytes)) {
                 return SavedTorrent.Torrent(TorrentPayload(key, bytes))
             }
         }
+        if (fileOnly) return null
         val magnet = File(directory, "$key.magnet")
         val embedded = embeddedMagnet(item)
         val cached = if (magnet.isFile) {

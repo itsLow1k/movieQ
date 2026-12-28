@@ -47,7 +47,7 @@ class JacRedModeUiTest {
     private val seed = object : ExternalResource() {
         override fun before() {
             val prefs = context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE)
-            listOf("interaction_mode", "jacred_url", "jacred_api_key", "jacred_servers").forEach { previous[it] = prefs.getString(it, null) }
+            listOf("interaction_mode", "jacred_url", "jacred_api_key", "jacred_servers", "jacred_profiles_v1").forEach { previous[it] = prefs.getString(it, null) }
             previousHidden = prefs.getStringSet("jacred_hidden_servers", null)?.toSet()
             server = ServerSocket(0)
             Thread {
@@ -86,7 +86,7 @@ class JacRedModeUiTest {
                     }
                 }
             }.apply { isDaemon = true; start() }
-            assertTrue(prefs.edit().remove("jacred_hidden_servers").remove("jacred_servers")
+            assertTrue(prefs.edit().remove("jacred_hidden_servers").remove("jacred_servers").remove("jacred_profiles_v1")
                 .putString("interaction_mode", "JACRED").putString("jacred_url", url).putString("jacred_api_key", key).commit())
         }
         override fun after() {
@@ -111,9 +111,18 @@ class JacRedModeUiTest {
         }
     }
 
+    private fun openServerList() {
+        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        // The encrypted profiles are loaded on IO before the dialog is composed.
+        compose.waitUntil(5_000) {
+            compose.onNodeWithText("Добавить сервер", substring = false).isDisplayed() ||
+                compose.onNodeWithTag("source-delete-window").isDisplayed()
+        }
+    }
+
     private fun openServers() {
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
     }
 
     private fun useLocalServersOnly() {
@@ -210,6 +219,26 @@ class JacRedModeUiTest {
         compose.onNodeWithTag("search-input").assertDoesNotExist()
     }
 
+    @Test fun unreadableProfilesRequireExplicitResetAndBackPreservesThem() {
+        awaitHome("Доступен")
+        useLocalServersOnly()
+        val prefs = context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE)
+        val protected = "jacred_profiles_v1"
+        assertTrue(prefs.edit().putString(protected, "broken").commit())
+        openServers()
+        val dialog = compose.onNodeWithTag("source-delete-window")
+        compose.waitUntil(5_000) { dialog.isDisplayed() }
+        compose.onNode(hasText("Назад") and hasAnyAncestor(hasTestTag("source-delete-window"))).assertIsFocused()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(5_000) { !dialog.isDisplayed() }
+        assertEquals("broken", prefs.getString(protected, null))
+        openServerList()
+        compose.waitUntil(5_000) { dialog.isDisplayed() }
+        compose.onNodeWithText("Сбросить").performClick()
+        compose.waitUntil(5_000) { !prefs.contains(protected) }
+        assertEquals("", AppPreferences(context).jacRedUrl)
+    }
+
     @Test fun availabilityUsesEachJacRedProfilesOwnKeyAndStopsAtTheFirstWorkingServer() {
         val available = compose.onNodeWithTag("site-status")
         compose.waitUntil(15_000) {
@@ -219,9 +248,10 @@ class JacRedModeUiTest {
         val working = JacRedServerProfile("$url/working", "working-key")
         val unused = JacRedServerProfile("$url/unused", "unused-key")
         val preferences = AppPreferences(context)
+        preferences.saveApiServer(preferences.ruTrackerInteraction.copy(
+            mode = SourceSearchMode.JACRED, jacRedUrl = blocked.url, jacRedApiKey = blocked.apiKey
+        ))
         preferences.saveJacRedServers(listOf(working, unused))
-        val prefs = context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE)
-        assertTrue(prefs.edit().putString("jacred_url", blocked.url).putString("jacred_api_key", blocked.apiKey).commit())
         requests.clear()
         compose.runOnUiThread {
             val settings = MainActivity::class.java.getDeclaredField("settingsController").apply { isAccessible = true }
@@ -305,7 +335,7 @@ class JacRedModeUiTest {
 
     @Test fun serverChooserChecksAvailabilityWithoutChangingTheSavedServer() {
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.onNodeWithText("Адрес и ключ", substring = false).assertDoesNotExist()
         JacRedServers.publicUrls.forEach { address ->
             compose.onNodeWithTag("delete-server:$address").assertExists()
@@ -321,7 +351,7 @@ class JacRedModeUiTest {
 
     @Test fun addServerUpdatesAnExistingProfileAndNeverCarriesItsKeyToAnotherAddress() {
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.onNodeWithText("Добавить сервер", substring = false).performClick()
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement(url)
         compose.onNodeWithText("Сохранить и выбрать", substring = false).performClick()
@@ -345,7 +375,7 @@ class JacRedModeUiTest {
         val other = JacRedServerProfile("$url/other", "other-secret")
         prefs.saveJacRedServers(prefs.getJacRedServers() + other)
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.onNodeWithTag("delete-server:${other.url}").performScrollTo().performClick()
         compose.onNodeWithText("Назад", substring = false).assertIsFocused().performClick()
         assertTrue(AppPreferences(context).getJacRedServers().any { it.url == other.url })
@@ -363,7 +393,7 @@ class JacRedModeUiTest {
         // Deleting the last row returns focus to the previous remaining row.
         compose.onNode(hasText(previousHost, substring = false) and hasClickAction()).assertIsFocused()
         compose.onNodeWithText("Закрыть", substring = false).performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.onNodeWithTag("delete-server:https://jac.red").assertDoesNotExist()
         compose.onNodeWithTag("delete-server:${other.url}").assertDoesNotExist()
         assertEquals(url, AppPreferences(context).ruTrackerInteraction.jacRedUrl)
@@ -372,7 +402,7 @@ class JacRedModeUiTest {
 
     @Test fun deletingTheActiveServerClearsCredentialsWithoutFallbackAndSupportsAnEmptyList() {
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.onNodeWithTag("delete-server:$url").performClick()
         compose.onNodeWithText("Этот сервер сейчас выбран.", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Удалить сервер", substring = false).performClick()
@@ -386,7 +416,7 @@ class JacRedModeUiTest {
             reloaded.getHiddenJacRedServers()).map { it.url })
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Выбрать сервер", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.waitUntil(10_000) { compose.onAllNodesWithText(url, substring = true).fetchSemanticsNodes().isEmpty() }
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Серверов пока нет", substring = false).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Серверов пока нет", substring = false).assertExists()
         compose.onNodeWithText("Серверов пока нет", substring = false).assertIsDisplayed()
@@ -399,11 +429,15 @@ class JacRedModeUiTest {
         awaitHome("Доступен")
         useLocalServersOnly()
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.onNodeWithText("Добавить сервер", substring = false).performClick()
         // Programmatic focus leaves the keyboard closed; arrows move between fields.
         compose.onAllNodes(hasSetTextAction())[0].assertIsFocused()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasSetTextAction())[1].fetchSemanticsNode().config
+                .getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false }
+        }
         compose.onAllNodes(hasSetTextAction())[1].assertIsFocused()
         val newUrl = "$url/saved"
         compose.onAllNodes(hasSetTextAction())[0].performTextReplacement(newUrl)
@@ -423,7 +457,7 @@ class JacRedModeUiTest {
         val other = JacRedServerProfile("$url/other", "other-key")
         prefs.saveJacRedServers(prefs.getJacRedServers() + other)
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("• rutracker", substring = false).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("delete-server:${other.url}").performScrollTo()
             .performSemanticsAction(SemanticsActions.RequestFocus) { it() }
@@ -443,7 +477,7 @@ class JacRedModeUiTest {
     @Test fun missingTrackerDiscoveryDoesNotMarkTheSearchApiUnavailable() {
         trackerCatalogSupported = false
         compose.onNodeWithTag("main-settings").performClick()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Этот сервер не предоставляет список трекеров.", substring = false).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("• rutracker", substring = false).assertDoesNotExist()
         assertEquals(url, AppPreferences(context).ruTrackerInteraction.jacRedUrl)
@@ -479,7 +513,7 @@ class JacRedModeUiTest {
     @Test fun retryIsInTheServerListAndUpdatesItsAvailability() {
         compose.onNodeWithTag("main-settings").performClick()
         compose.onNodeWithText("Проверить JacRed", substring = false).assertDoesNotExist()
-        compose.onNodeWithText("Серверы JacRed", substring = false).performClick()
+        openServerList()
         val server = hasText("✓ $url") and hasClickAction()
         compose.waitUntil(10_000) {
             compose.onAllNodes(server and hasText("Доступен ·", substring = true)).fetchSemanticsNodes().isNotEmpty()

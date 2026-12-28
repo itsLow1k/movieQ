@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,8 +17,11 @@ import ru.movieq.tv.config.SearchDefaults
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
 import java.io.File
+import java.io.IOException
 import java.util.UUID
+import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 
 internal val RECENT_TORRENT_LIMIT_KEY = intPreferencesKey("search_max_launched_items")
 
@@ -38,7 +43,7 @@ internal class TorrentLibraryStore(
     private fun clearSearchHistory(prefs: MutablePreferences) {
         prefs.remove(PREF_SEARCH_HISTORY)
         for (key in libraryKeys(prefs)) {
-            val items = TorrentLibraryCodec.decode(prefs[key].orEmpty(), Int.MAX_VALUE)
+            val items = TorrentLibraryCodec.decodeStored(prefs[key])
             if (items.any { it.searchQuery.isNotEmpty() }) {
                 prefs[key] = TorrentLibraryCodec.encode(items.map { it.copy(searchQuery = "") })
             }
@@ -72,7 +77,9 @@ internal class TorrentLibraryStore(
         }
         if (needsReconciliation) reconcilePayloads()
         if (!legacyCacheChecked) {
-            legacyTorrentCache.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+            // Active handoff URIs outlive the sending Activity. TorrServerController expires them.
+            legacyTorrentCache.listFiles()?.filter { it.isFile && !it.name.startsWith("handoff-") }
+                ?.forEach { it.delete() }
             legacyCacheChecked = true
         }
         items
@@ -81,6 +88,25 @@ internal class TorrentLibraryStore(
     suspend fun getSavedTorrentFileAsync(item: TorrentItem): File? = torrentHistoryMutex.withLock {
         if (retainedTorrentItems().none { torrentHistory.key(it) == torrentHistory.key(item) }) null
         else torrentHistory.torrentFile(item)
+    }
+
+    // A feed refresh needs only membership, never a list of potentially large payloads.
+    suspend fun playableSavedItems(candidates: List<TorrentItem>, fileOnly: Boolean): Set<TorrentItem> {
+        if (candidates.isEmpty()) return emptySet()
+        return torrentHistoryMutex.withLock {
+            val retained = retainedTorrentItems().mapTo(hashSetOf(), torrentHistory::key)
+            val playable = mutableSetOf<TorrentItem>()
+            for (item in candidates) {
+                currentCoroutineContext().ensureActive()
+                if (torrentHistory.key(item) !in retained) continue
+                try {
+                    if (torrentHistory.read(item, fileOnly) != null) playable.add(item)
+                } catch (_: IOException) {
+                    // One unreadable file must not hide other playable entries.
+                }
+            }
+            playable
+        }
     }
 
     suspend fun getSavedTorrentAsync(item: TorrentItem): SavedTorrent? = torrentHistoryMutex.withLock {
@@ -128,7 +154,7 @@ internal class TorrentLibraryStore(
         if (item.source == TorrentSource.HD_REZKA && item.episode != null) item.copy(episode = null) else item
 
     private fun libraryItems(prefs: Preferences, key: Preferences.Key<String>): List<TorrentItem> =
-        TorrentLibraryCodec.decode(prefs[key].orEmpty(), Int.MAX_VALUE)
+        TorrentLibraryCodec.decodeStored(prefs[key])
             .map(::titleEntry).distinctBy(torrentHistory::key)
 
     private fun recentLimit(prefs: Preferences): Int =
@@ -148,8 +174,21 @@ internal class TorrentLibraryStore(
 
     suspend fun getLibrary(): TorrentLibrary = torrentHistoryMutex.withLock {
         val prefs = dataStore.data.first()
-        val folders = folders(prefs)
-        val favorites = favoriteItems(prefs).associateBy(torrentHistory::key)
+        var incomplete = false
+        fun displayItems(key: Preferences.Key<String>): List<TorrentItem> = try {
+            libraryItems(prefs, key)
+        } catch (_: IOException) {
+            incomplete = true
+            TorrentLibraryCodec.recoverForDisplay(prefs[key].orEmpty())
+                .map(::titleEntry).distinctBy(torrentHistory::key)
+        }
+        val folders = try {
+            folders(prefs)
+        } catch (_: IOException) {
+            incomplete = true
+            emptyList()
+        }
+        val favorites = displayItems(PREF_FAVORITE_TORRENTS).associateBy(torrentHistory::key)
         val statuses = mutableMapOf<String, WatchStatus>()
         val memberships = mutableMapOf<String, MutableSet<String>>()
         val retained = linkedMapOf<String, TorrentItem>()
@@ -159,13 +198,13 @@ internal class TorrentLibraryStore(
             retained[id] = current?.withLibraryMetadata(item) ?: item
             return id
         }
-        recentItems(prefs).forEach(::addItem)
+        displayItems(PREF_LAUNCHED_TORRENTS).take(recentLimit(prefs)).forEach(::addItem)
         favorites.values.forEach(::addItem)
         WatchStatus.entries.forEach { status ->
-            libraryItems(prefs, watchKey(status)).forEach { statuses[addItem(it)] = status }
+            displayItems(watchKey(status)).forEach { statuses[addItem(it)] = status }
         }
         folders.forEach { folder ->
-            libraryItems(prefs, folderKey(folder.id)).forEach {
+            displayItems(folderKey(folder.id)).forEach {
                 memberships.getOrPut(addItem(it)) { mutableSetOf() }.add(folder.id)
             }
         }
@@ -173,7 +212,7 @@ internal class TorrentLibraryStore(
             TorrentLibraryEntry(key, item, key in favorites, torrentHistory.storageKind(item),
                 statuses[key], memberships[key].orEmpty())
         }
-        TorrentLibrary(entries, folders)
+        TorrentLibrary(entries, folders, incomplete)
     }
 
     suspend fun setWatchStatus(item: TorrentItem, status: WatchStatus?) = updateWatchStatus(item) { _, _ -> status }
@@ -282,9 +321,18 @@ internal class TorrentLibraryStore(
 
     private fun folders(prefs: Preferences): List<LibraryFolder> {
         val names = prefs[PREF_FOLDERS] ?: return emptyList()
-        val json = runCatching { JSONObject(names) }.getOrNull() ?: return emptyList()
-        return json.keys().asSequence().map { LibraryFolder(it, json.optString(it)) }
-            .filter { it.name.isNotBlank() }.sortedBy { it.name.lowercase() }.toList()
+        val input = JSONTokener(names)
+        try {
+            val json = JSONObject(input)
+            if (input.nextClean() != '\u0000') throw IOException("Повреждён список папок")
+            return json.keys().asSequence().map { id ->
+                val name = json.opt(id) as? String
+                if (id.isBlank() || name.isNullOrBlank()) throw IOException("Повреждена папка медиатеки")
+                LibraryFolder(id, name)
+            }.sortedBy { it.name.lowercase() }.toList()
+        } catch (error: JSONException) {
+            throw IOException("Не удалось прочитать папки медиатеки", error)
+        }
     }
 
     private fun writeFolders(prefs: MutablePreferences, folders: List<LibraryFolder>) {

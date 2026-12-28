@@ -31,12 +31,29 @@ import java.io.IOException
 import java.io.File
 
 private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore(name = "app_settings")
+private val newYearThemeKey = booleanPreferencesKey("new_year_theme")
+
+internal fun Context.observeNewYearTheme(): Flow<Boolean> =
+    applicationContext.appDataStore.data.map { it[newYearThemeKey] ?: true }.catch { error ->
+        if (error !is IOException) throw error
+        AppErrorLogger.log("AppPreferences", "Cannot read theme", error)
+        emit(false)
+    }
+
+internal suspend fun Context.toggleNewYearTheme() {
+    applicationContext.appDataStore.edit { it[newYearThemeKey] = !(it[newYearThemeKey] ?: true) }
+}
+
 internal val PREF_SEARCH_HISTORY = stringPreferencesKey("search_history")
 internal val PREF_SEARCH_HISTORY_ENABLED = booleanPreferencesKey("search_history_enabled")
 
 class AppPreferences(context: Context, private val dataStore: DataStore<Preferences> = context.applicationContext.appDataStore) {
     private val searchSources = SearchSourcePreferences(context)
     val ruTrackerSite: RuTrackerSite get() = searchSources.ruTrackerSite
+    internal val jacRedUrl get() = searchSources.jacRedUrl
+    internal fun canResetJacRed() = searchSources.canResetJacRed()
+    internal fun resetUnreadableJacRed() = searchSources.resetUnreadableJacRed()
+    internal fun migrateJacRed() = searchSources.migrateJacRed()
     val ruTrackerInteraction: RuTrackerInteraction get() = searchSources.ruTrackerInteraction
 
     val selectedSource: SourceSearchMode get() = searchSources.selectedSource
@@ -65,6 +82,7 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
     private fun siteKey(key: Preferences.Key<String>): Preferences.Key<String> =
         if (ruTrackerSite.host == RuTrackerSite.LEGACY.host) key else stringPreferencesKey("${key.name}:${ruTrackerSite.host}")
 
+    private val credentials = RuTrackerCredentialsStore(dataStore)
     private val ruTrackerCookiesKey = siteKey(PREF_RUTRACKER_COOKIES)
     private val ruTrackerLoginKey = siteKey(PREF_RUTRACKER_LOGIN)
     private val ruTrackerPasswordKey = siteKey(PREF_RUTRACKER_PASSWORD)
@@ -75,7 +93,7 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
         File(context.applicationContext.cacheDir, "torrents")
     )
 
-    val savedCookiesFlow: Flow<String> = readStringFlow(ruTrackerCookiesKey)
+    val savedCookiesFlow: Flow<String> = credentials.read(ruTrackerCookiesKey)
     val cursorSettingsFlow: Flow<CursorSettings> = readPreferences("cursor settings")
         .map { prefs ->
             val defaults = CursorSettings()
@@ -97,8 +115,8 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
         }
     }
     val savedUserAgentFlow: Flow<String> = readStringFlow(PREF_USER_AGENT).map { it.ifEmpty { defaultUserAgent() } }
-    val ruTrackerLoginFlow: Flow<String> = readStringFlow(ruTrackerLoginKey)
-    val ruTrackerPasswordFlow: Flow<String> = readStringFlow(ruTrackerPasswordKey)
+    val ruTrackerLoginFlow: Flow<String> = credentials.read(ruTrackerLoginKey)
+    val ruTrackerPasswordFlow: Flow<String> = credentials.read(ruTrackerPasswordKey)
 
     val searchHistoryFlow: Flow<List<String>> = readPreferences("search history")
         .map { prefs ->
@@ -122,21 +140,21 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
 
     internal suspend fun updateRuTrackerCredentialsAsync(login: String?, password: String?) {
         dataStore.edit { prefs ->
-            if (login != null) prefs[ruTrackerLoginKey] = login.trim()
-            if (password != null) prefs[ruTrackerPasswordKey] = password
+            if (login != null) credentials.write(prefs, ruTrackerLoginKey, login.trim())
+            if (password != null) credentials.write(prefs, ruTrackerPasswordKey, password)
         }
     }
 
     suspend fun saveAuthSettingsAsync(cookies: String?, userAgent: String?) {
         dataStore.edit { prefs ->
-            prefs[ruTrackerCookiesKey] = cookies?.trim().orEmpty()
+            credentials.write(prefs, ruTrackerCookiesKey, cookies?.trim().orEmpty())
             prefs[PREF_USER_AGENT] = userAgent?.trim().orEmpty().ifEmpty { defaultUserAgent() }
         }
     }
 
     suspend fun clearAuthSettingsAsync() {
         dataStore.edit { prefs ->
-            prefs.remove(ruTrackerCookiesKey)
+            credentials.write(prefs, ruTrackerCookiesKey, "")
             prefs.remove(PREF_USER_AGENT)
         }
     }
@@ -181,6 +199,9 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
 
     suspend fun getLaunchedTorrentsAsync(): List<TorrentItem> = library.getLaunchedTorrentsAsync()
     suspend fun getSavedTorrentFileAsync(item: TorrentItem): File? = library.getSavedTorrentFileAsync(item)
+    internal suspend fun playableSavedItems(items: List<TorrentItem>, fileOnly: Boolean) =
+        library.playableSavedItems(items, fileOnly)
+
     suspend fun getSavedTorrentAsync(item: TorrentItem): SavedTorrent? = library.getSavedTorrentAsync(item)
     suspend fun savePreparedTorrentAsync(item: TorrentItem, content: SavedTorrent, status: WatchStatus? = null) =
         library.savePreparedTorrentAsync(item, content, status)

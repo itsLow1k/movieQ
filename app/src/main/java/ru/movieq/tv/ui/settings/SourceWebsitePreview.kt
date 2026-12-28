@@ -1,6 +1,7 @@
 package ru.movieq.tv.ui.settings
 
 import android.annotation.SuppressLint
+import androidx.core.net.toUri
 import android.graphics.Bitmap
 import android.os.Build
 import android.view.KeyEvent
@@ -101,36 +102,43 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
         Box(Modifier.fillMaxSize().background(TvScreenColors.background).testTag("source-website-preview")) {
             AndroidView(
                 factory = { context ->
-                    object : WebView(context) {
-                        private var pendingConfirm: KeyEvent? = null
+                    val page = try {
+                        object : WebView(context) {
+                            private var pendingConfirm: KeyEvent? = null
 
-                        override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                            if (!panelVisible && (event.keyCode == KeyEvent.KEYCODE_BACK ||
-                                    event.keyCode == KeyEvent.KEYCODE_MENU)) {
-                                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-                                    if (!cursor.returnToPanelOnBack()) panelVisible = true
-                                }
-                                return true
-                            }
-                            val handled = cursor.handleKey(event)
-                            if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
-                                // WebView can activate the focused element on key down.
-                                // Wait for release so a mode switch never activates the page.
-                                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                                    pendingConfirm = if (handled) null else KeyEvent(event)
+                            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                                if (!panelVisible && (event.keyCode == KeyEvent.KEYCODE_BACK ||
+                                        event.keyCode == KeyEvent.KEYCODE_MENU)) {
+                                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                                        if (!cursor.returnToPanelOnBack()) panelVisible = true
+                                    }
                                     return true
                                 }
-                                if (event.action == KeyEvent.ACTION_UP) {
-                                    val down = pendingConfirm
-                                    pendingConfirm = null
-                                    if (!handled && down?.downTime == event.downTime && down.keyCode == event.keyCode) {
-                                        super.dispatchKeyEvent(down)
+                                val handled = cursor.handleKey(event)
+                                if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
+                                    // WebView can activate the focused element on key down.
+                                    // Wait for release so a mode switch never activates the page.
+                                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                                        pendingConfirm = if (handled) null else KeyEvent(event)
+                                        return true
+                                    }
+                                    if (event.action == KeyEvent.ACTION_UP) {
+                                        val down = pendingConfirm
+                                        pendingConfirm = null
+                                        if (!handled && down?.downTime == event.downTime && down.keyCode == event.keyCode) {
+                                            super.dispatchKeyEvent(down)
+                                        }
                                     }
                                 }
+                                return handled || super.dispatchKeyEvent(event)
                             }
-                            return handled || super.dispatchKeyEvent(event)
                         }
-                    }.apply {
+                    } catch (_: RuntimeException) {
+                        loading = false
+                        error = "Не удалось открыть сайт. Проверьте системный WebView."
+                        return@AndroidView FrameLayout(context)
+                    }
+                    page.apply {
                         setBackgroundColor(android.graphics.Color.WHITE)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -142,6 +150,24 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                         settings.setSupportMultipleWindows(false)
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
+                            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                                if (view === browser) {
+                                    cursor.detach(view)
+                                    cursor.setPanelFocusProvider(null)
+                                    browser = null
+                                    (view.parent as? FrameLayout)?.removeView(view)
+                                    view.destroy()
+                                    android.widget.Toast.makeText(context, "WebView закрылся. Откройте сайт снова.",
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                    onDismiss(null)
+                                }
+                                return true
+                            }
+
+                            @Suppress("OVERRIDE_DEPRECATION") // API 23
+                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                                url.toUri().scheme !in listOf("https", "http")
+
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 if (request.url.scheme !in listOf("https", "http")) return true
                                 if (request.isForMainFrame) {
@@ -200,14 +226,13 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
 
                                 override fun focusSiblingPanelButton(forward: Boolean) = Unit
                             })
-                            cursor.useNativeNavigationByDefault()
-                            cursor.attach(this, view, requestFocus = false)
+                            cursor.attach(this, view)
                         }.also { browser = view }
                     }
                 },
                 modifier = Modifier.fillMaxSize().testTag("source-website-webview"),
                 onRelease = { host ->
-                    val view = host.getChildAt(0) as WebView
+                    val view = host.getChildAt(0) as? WebView ?: return@AndroidView
                     cursor.detach(view)
                     cursor.setPanelFocusProvider(null)
                     browser = null
@@ -258,8 +283,10 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                             }
                         }
                         TvActionButton("Обновить", Modifier.weight(1f).height(52.dp)) {
-                            error = null
-                            browser?.reload()
+                            browser?.let {
+                                error = null
+                                it.reload()
+                            }
                         }
                         TvActionButton("Назад", Modifier.weight(1f).height(52.dp).testTag("source-website-back")) {
                             browser?.let { if (it.canGoBack()) it.goBack() else finish(null) }
@@ -275,7 +302,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                         Color(AppColors.TEXT_SECONDARY), align = TextAlign.Center)
                 }
             } else {
-                TvScreenLabel("Удержание OK — переключить курсор · Назад или MENU — вернуть панель", 14, Color(AppColors.TEXT_SECONDARY),
+                TvScreenLabel("Нажмите Назад, чтобы вернуть кнопки  ·  Удерживайте OK, чтобы переключить курсор", 14, Color(AppColors.TEXT_SECONDARY),
                     Modifier.align(Alignment.BottomCenter).padding(12.dp)
                         .tvDialogPanel()
                         .padding(horizontal = 12.dp, vertical = 6.dp))
@@ -287,6 +314,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
             val origin = prefillOrigin ?: return@LaunchedEffect
             val view = browser ?: return@LaunchedEffect
             val saved = snapshotFlow { credentials }.filterNotNull().first()
+            if (browser !== view) return@LaunchedEffect
             if (saved.login.isBlank() || saved.password.isEmpty()) {
                 error = "Сначала сохраните логин и пароль в настройках авторизации HDRezka."
                 prefillOrigin = null
@@ -294,7 +322,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
             }
             var popupOpened = false
             repeat(20) {
-                if (prefillOrigin != origin || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@LaunchedEffect
+                if (browser !== view || prefillOrigin != origin || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@LaunchedEffect
                 val script = hdRezkaLoginPrefillScript(origin.toString(), saved, openLoginPopup = !popupOpened)
                 val result = suspendCancellableCoroutine { continuation ->
                     view.evaluateJavascript(script) { encoded ->
@@ -303,7 +331,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
                         }
                     }
                 }
-                if (prefillOrigin != origin || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@LaunchedEffect
+                if (browser !== view || prefillOrigin != origin || !HdRezkaSite.isSameOrigin(origin, view.url.orEmpty())) return@LaunchedEffect
                 when (result) {
                     "opening" -> popupOpened = true
                     "waiting", "missing-form", null -> Unit
@@ -326,7 +354,7 @@ internal fun SourceWebsitePreview(address: String, addresses: List<String>, onDi
             val view = browser ?: return@LaunchedEffect
             try {
                 ExternalNetwork.awaitWebViewProxy()
-                view.loadUrl(address)
+                if (browser === view) view.loadUrl(address)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -1,0 +1,31 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>movieQ · Статистика</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0 auto;padding:32px 5%;max-width:1360px;background:#0a101c;color:#edf2fa;font:16px/1.5 system-ui,sans-serif}}
+header,nav,.row,.range{{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}}
+.logo{{font-size:26px;font-weight:800;letter-spacing:-1px}}em{{color:#65e8c2;font-style:normal}}
+a{{padding:7px 13px;border-radius:10px;text-decoration:none;color:#b9c9de;background:#182335}}
+a[aria-current=true],a:hover{{color:#06241e;background:#65e8c2}}
+h1{{font-size:clamp(26px,4vw,40px);margin:38px 0 16px;letter-spacing:-1px}}h2{{font-size:17px;margin:0 0 18px}}
+main,.summary{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:16px;margin:16px 0}}
+.summary{{grid-template-columns:repeat(4,1fr)}}article,section{{background:#121c2c;border:1px solid #243149;border-radius:18px;padding:22px}}
+article,small,footer,.range{{color:#a1b5ce;font-size:14px}}strong{{display:block;color:white;font-size:32px;font-variant-numeric:tabular-nums}}
+.chart{{display:flex;gap:4px;height:118px;align-items:flex-end;justify-content:center;margin:15px 0}}
+.chart div{{background:linear-gradient(#70f2ce,#267e79);flex:1;max-width:80px;border-radius:5px 5px 0 0}}
+.chart div:hover{{background:#fff}}meter{{width:100%;height:10px;margin-bottom:12px;appearance:none;background:#233249;border:none;border-radius:10px}}
+meter::-webkit-meter-bar{{background:#233249;border:none}}meter::-webkit-meter-optimum-value{{background:#8aaaff;border-radius:8px}}
+footer{{padding:14px 0 24px}}b{{font-variant-numeric:tabular-nums}}
+@media(max-width:740px){{.summary{{grid-template-columns:repeat(2,1fr)}}article,section{{padding:15px}}nav{{gap:4px}}a{{padding:6px 9px}}}}
+.diagnostics{{margin-top:16px}}details{{border-top:1px solid #293953;margin-top:14px;padding-top:14px}}
+summary{{cursor:pointer;color:#b9c9de}}summary b{{color:#70f2ce}}details p{{margin:10px 0}}
+pre{{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;color:#bcceff;background:#0a101c;border-radius:10px;padding:14px}}
+</style>
+<header><div class="logo">movie<em>Q</em></div><nav>{filters}<a href="/sources">Серверы источников</a><a href="/security">Защита входа</a><a href="/password">Сменить пароль</a></nav></header>
+<h1>Статистика приложения</h1>
+<small>Автоматические отчёты · по дате получения, UTC · без подсчёта уникальных пользователей</small>
+<div class="summary">{summary}</div>
+<section><h2>Запуски по дням</h2><div class="chart">{bars}</div><div class="range"><span>{start}</span><span>{end}</span></div></section>
+{failures}
+<main>{cards}</main>
+<footer>¹ Первый запуск после повышения версии. ² Ошибки поиска, плеера, TorrServe и необработанные исключения.<br>
+Регион, версия приложения и Android учитываются до одного раза за сутки с каждой активной установки. Регионы с менее чем пятью отчётами объединены. Доставка может быть неполной.</footer></html>

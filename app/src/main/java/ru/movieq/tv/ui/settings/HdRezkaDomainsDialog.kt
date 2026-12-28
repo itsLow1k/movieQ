@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import okhttp3.HttpUrl
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
@@ -23,10 +24,10 @@ internal fun HdRezkaDomainsDialog(
     onDismiss: () -> Unit
 ) {
     var preview by remember { mutableStateOf<String?>(null) }
-    var sessionRevision by remember { mutableStateOf(0) }
+    var sessionRevision by remember { mutableIntStateOf(0) }
     val loginPages = remember { mutableMapOf<String, HttpUrl>() }
     val ui = remember {
-        AddressSourceUi(
+        AddressSourceUi(ru.movieq.tv.data.settings.SourceSearchMode.HD_REZKA,
             title = "Домены HDRezka",
             addLabel = "Добавить домен",
             deleteLabel = "Удалить домен",

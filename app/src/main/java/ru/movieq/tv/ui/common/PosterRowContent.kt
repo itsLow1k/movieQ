@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
@@ -38,7 +38,7 @@ private val posterFrameHeight = 66.dp
 /** Text determines row height; an arriving image never resizes the row or creates a focus target. */
 @Composable
 fun PosterRowContent(item: TorrentItem, loader: PosterLoader, content: @Composable (Modifier) -> Unit) {
-    val settings by loader.settings.collectAsState()
+    val settings by loader.settings.collectAsStateWithLifecycle()
     if (!settings.isEnabled) {
         content(Modifier.heightIn(min = posterFrameHeight).padding(horizontal = 18.dp, vertical = 14.dp))
         return

@@ -125,6 +125,17 @@ function harness() {
   assert.equal(h.state.requests, 1); assert.deepEqual(h.events.map(x => x[0]), ['challenge']);
   assert.match(h.events[0][3], /войти/);
 }
+// A WebView without AbortController must never infer a verified session from cookies alone.
+for (const loggedIn of [true, false]) {
+  const h = harness();
+  h.context.AbortController = undefined;
+  h.context.location = new URL(origin + '/forum/login.php');
+  h.context.document = new h.context.DOMParser().parseFromString(loggedIn ? normalHtml : '<html></html>');
+  const state = JSON.parse(vm.runInContext(auth, h.context));
+  assert.equal(!!state.manualVerification, loggedIn);
+  assert.equal(!!state.sessionVerified, false);
+  assert.equal(h.state.requests, 0);
+}
 // A protected session probe must request visible manual verification once, even after the retry interval.
 for (const [html, headers] of [['', { 'cf-mitigated': 'challenge' }], ['<div id="challenge-stage"></div>', {}], ['<input name="captcha">', {}]]) {
   const h = harness();
@@ -215,4 +226,4 @@ for (const date of ['04.12.2026 12:45', '10-Ноя-26', 'Вчера 13:15', ''])
   assert.equal(h.events[0][0], 'results');
   assert.equal(JSON.parse(h.events[0][3])[0].addedDate, date);
 }
-console.log('PASS: 27 generated-JS lifecycle scenarios; synthetic responses only, no network.');
+console.log('PASS: 29 generated-JS lifecycle scenarios; synthetic responses only, no network.');

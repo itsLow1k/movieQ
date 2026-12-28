@@ -1,0 +1,20 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>movieQ · Серверы источников</title>
+<style>
+*{{box-sizing:border-box}}body{{max-width:1080px;margin:0 auto;padding:32px 5%;background:#0a101c;color:#edf2fa;font:16px/1.5 system-ui,sans-serif}}
+header,footer{{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}}
+b{{font-size:26px;letter-spacing:-1px}}span,a,[role=status]{{color:#65e8c2}}a{{text-decoration:none}}a:hover{{text-decoration:underline}}
+h1{{font-size:clamp(26px,4vw,36px);margin:32px 0 8px}}p,small{{color:#b9c9de}}p{{margin:8px 0}}
+main{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;margin:24px 0}}
+label{{background:#121c2c;border:1px solid #243149;border-radius:18px;padding:20px;font-weight:650}}
+textarea{{display:block;width:100%;margin-top:12px;background:#0a101c;color:white;border:1px solid #435471;padding:12px;border-radius:10px;font:15px/1.6 monospace;resize:vertical}}
+textarea:focus{{outline:2px solid #65e8c2}}button{{background:#65e8c2;color:#06241e;border:0;border-radius:10px;font:inherit;font-weight:650;cursor:pointer;padding:12px 20px}}
+[role=alert]{{color:#ffb6a4}}
+</style>
+<header><b>movie<span>Q</span></b><a href="/">← Статистика</a></header>
+<h1>Серверы источников</h1>
+<p>По одному домену в строке, до 32 на источник. Поддерживается HTTPS без портов и путей. Повторы удаляются.</p>
+<p>Списки публичны. Не указывайте ключи и пароли. Пустое поле убирает рекомендации для источника. Встроенные и сохранённые адреса останутся на телевизоре.</p>
+{notice}
+<form action="/sources" method="post"><input type="hidden" name="revision" value="{revision}">
+<main>{blocks}</main><footer><small>Порядок строк сохраняется в приложении.</small><button>Опубликовать списки</button></footer></form></html>

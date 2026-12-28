@@ -14,7 +14,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +47,7 @@ internal fun RecentTorrents(
     val previewItems = remember(items) { items.take(10) }
     val listState = rememberLazyListState()
     val firstCard = remember { FocusRequester() }
-    val settings by posterLoader.settings.collectAsState()
+    val settings by posterLoader.settings.collectAsStateWithLifecycle()
     var shelfFocused by remember { mutableStateOf(false) }
     LaunchedEffect(previewItems.firstOrNull()?.let { TorrentHistoryStore.itemKey(it) }) {
         // Reordering keeps focus on the old key even after scrolling to the new first card.

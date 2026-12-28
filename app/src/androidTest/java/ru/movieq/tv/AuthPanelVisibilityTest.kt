@@ -3,7 +3,9 @@ package ru.movieq.tv
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
+import androidx.core.view.descendants
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,8 +37,9 @@ class AuthPanelVisibilityTest {
         settle()
     }
 
-    private fun field(controller: AuthWebViewController, name: String): View =
-        controller.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(controller) as View
+    private fun hintFor(web: WebView): TextView =
+        (web.parent as ViewGroup).descendants.filterIsInstance<TextView>()
+            .single { it.text.toString() == "Нажмите Назад, чтобы вернуть кнопки" }
 
     private fun script(web: WebView, expression: String): String {
         val completed = CountDownLatch(1)
@@ -83,16 +86,16 @@ class AuthPanelVisibilityTest {
             run {
                 instrumentation.runOnMainSync {
                     assertTrue(controller.getDoneButton()!!.hasFocus())
-                    assertEquals(View.VISIBLE, field(controller, "controlPanel").visibility)
-                    assertEquals(View.GONE, field(controller, "returnToPanelHint").visibility)
+                    assertTrue(controller.getDoneButton()!!.isShown)
+                    assertEquals(View.GONE, hintFor(controller.getWebView()!!).visibility)
                 }
                 repeat(3) { mode ->
                     press(KeyEvent.KEYCODE_DPAD_UP)
                     if (mode > 0) holdConfirm() // Native -> cursor -> native.
                     instrumentation.runOnMainSync {
-                        assertTrue("Mode $mode: focus=${web.rootView.findFocus()}, panel=${field(controller, "controlPanel").visibility}", web.hasFocus())
-                        assertEquals(View.GONE, field(controller, "controlPanel").visibility)
-                        val hint = field(controller, "returnToPanelHint") as TextView
+                        assertTrue("Mode $mode: focus=${web.rootView.findFocus()}", web.hasFocus())
+                        assertFalse(controller.getDoneButton()!!.isShown)
+                        val hint = hintFor(web)
                         assertEquals(View.VISIBLE, hint.visibility)
                         assertEquals("Нажмите Назад, чтобы вернуть кнопки", hint.text.toString())
                         assertFalse(hint.isFocusable)
@@ -103,8 +106,8 @@ class AuthPanelVisibilityTest {
                     instrumentation.runOnMainSync {
                         assertSame(web, controller.getWebView())
                         assertTrue(controller.getDoneButton()!!.hasFocus())
-                        assertEquals(View.VISIBLE, field(controller, "controlPanel").visibility)
-                        assertEquals(View.GONE, field(controller, "returnToPanelHint").visibility)
+                        assertTrue(controller.getDoneButton()!!.isShown)
+                        assertEquals(View.GONE, hintFor(controller.getWebView()!!).visibility)
                     }
                     assertEquals("42", script(web, "window.marker"))
                     assertEquals("200", script(web, "window.scrollY"))
@@ -119,8 +122,8 @@ class AuthPanelVisibilityTest {
                 settle()
                 instrumentation.runOnMainSync {
                     assertTrue(controller.getDoneButton()!!.hasFocus())
-                    assertEquals(View.VISIBLE, field(controller, "controlPanel").visibility)
-                    assertEquals(View.GONE, field(controller, "returnToPanelHint").visibility)
+                    assertTrue(controller.getDoneButton()!!.isShown)
+                    assertEquals(View.GONE, hintFor(controller.getWebView()!!).visibility)
                 }
             }
         }

@@ -1,0 +1,4 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@mipmap/movieq_tv_banner" />
+    <item android:drawable="@drawable/movieq_banner_hat" />
+</layer-list>

@@ -74,9 +74,9 @@ object RuTrackerPagePolicy {
           else if (${login.javascript()}.test(html) || ${loggedOut.javascript()}.test(doc.body ? doc.body.textContent : '')) problem = '$LOGIN';
           var links = Array.prototype.slice.call(doc.querySelectorAll('a[href]'));
           // DOMParser does not execute scripts on fetched pages. Read the site flag as data.
-          var config = Array.prototype.find.call(doc.querySelectorAll('head script'), function(script) {
+          var config = Array.prototype.filter.call(doc.querySelectorAll('head script'), function(script) {
             return /^\s*window\.BB\s*=\s*\{/.test(script.textContent);
-          });
+          })[0];
           var guest = config && /\bIS_GUEST\s*:\s*(?:!!(['"])(1?)\1|(true|false))\s*[,}]/.exec(config.textContent);
           var loggedIn = guest ? (guest[2] === '' || guest[3] === 'false') : links.some(function(link) {
             var href = link.getAttribute('href') || '';
@@ -121,6 +121,11 @@ object RuTrackerPagePolicy {
           if (location.origin !== '${site.origin}' || !result.ready || result.problem || !$hasCookies) return JSON.stringify(result);
           if (location.pathname === '/forum/tracker.php' && result.normalTrackerPage && result.loggedIn) {
             result.sessionVerified = true;
+            return JSON.stringify(result);
+          }
+          // Old TV WebViews lack cancellable fetch. Verify the fixed same-origin page visibly.
+          if (typeof AbortController !== 'function' || typeof fetch !== 'function' || typeof TextDecoder !== 'function') {
+            result.manualVerification = !!result.loggedIn && location.pathname !== '/forum/tracker.php';
             return JSON.stringify(result);
           }
           var key = '__ruTorrentAuthVerification';

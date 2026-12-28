@@ -1,5 +1,6 @@
 package ru.movieq.tv
 
+import ru.movieq.tv.Metrics
 import android.Manifest
 import android.content.Intent
 import kotlinx.coroutines.flow.first
@@ -11,6 +12,7 @@ import android.view.KeyEvent
 import android.view.Window
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -97,7 +99,6 @@ open class MainActivity : ComponentActivity(),
     private var preparingCard by mutableStateOf(false)
 
     private val hdRezkaLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        viewModel.refreshOpenedItems()
         mainScreenView.restoreHdRezkaTileFocus()
         mainScreenView.restoreLibraryIfNeeded()
         val address = result.data?.getStringExtra(HdRezkaActivity.EXTRA_LOGIN_ORIGIN)
@@ -118,6 +119,7 @@ open class MainActivity : ComponentActivity(),
     }
 
     override fun onVoiceSearchRequested() {
+        Metrics.hit(Metric.VOICE)
         if (voiceSearchController.state != VoiceSearchController.State.IDLE) {
             voiceSearchController.close()
             return
@@ -155,12 +157,15 @@ open class MainActivity : ComponentActivity(),
     private val appUpdate by lazy { AppUpdateSettings(this, lifecycleScope) }
 
     private var awaitingTerms = false
+    private var hasResumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_MovieQ)
         super.onCreate(savedInstanceState)
         awaitingTerms = !TermsActivity.requireAcceptance(this)
         if (awaitingTerms) return
+        if (!related && savedInstanceState == null) ru.movieq.tv.data.settings.SourceDirectory.refresh(this)
+        Metrics.start(this, !related && savedInstanceState == null)
         showLaunchPreview = !related && savedInstanceState == null
         torrServeAppLauncher = TorrServeAppLauncher(this)
         if (savedInstanceState?.getBoolean(TORRSERVE_PERMISSION_PENDING) == true) {
@@ -180,6 +185,7 @@ open class MainActivity : ComponentActivity(),
         intent.removeExtra(SEARCH_QUERY_STATE)
         viewModel.attachScreen()
         showMainScreen()
+        onBackPressedDispatcher.addCallback(this) { handleBack() }
         if (!related && savedInstanceState == null) {
             appUpdate.checkOnLaunch {
                 snapshotFlow { !showLaunchPreview }.first { it }
@@ -216,7 +222,7 @@ open class MainActivity : ComponentActivity(),
         restoreSession()
         scheduleStartupSourceCheck()
         if (related && viewModel.selectedSource == SourceSearchMode.JACRED &&
-            appContainer.appPreferences.ruTrackerInteraction.jacRedUrl.isBlank()) {
+            appContainer.appPreferences.jacRedUrl.isBlank()) {
             requireRoot().post {
                 settingsController.showAccount(SourceSearchMode.JACRED)
                 settingsController.showSourceServers()
@@ -246,6 +252,7 @@ open class MainActivity : ComponentActivity(),
 
     override fun onStop() {
         if (awaitingTerms) return super.onStop()
+        Metrics.flush()
         voiceSearchController.destroy()
         super.onStop()
     }
@@ -265,9 +272,13 @@ open class MainActivity : ComponentActivity(),
         super.onResume()
         if (awaitingTerms) return
         searchController.invalidateChangedAddresses()
-        mainScreenView.refreshPlaybackProgress()
-        viewModel.refreshSearchHistory()
-        viewModel.refreshOpenedItems()
+        // The first load is already queued by initialize(). Refresh after leaving the screen.
+        if (hasResumed) {
+            mainScreenView.refreshPlaybackProgress()
+            viewModel.refreshSearchHistory()
+            viewModel.refreshOpenedItems()
+        }
+        hasResumed = true
         if (!related && viewModel.selectedSource == SourceSearchMode.HD_REZKA) {
             viewModel.setResultsResumable((application as MovieQApp).hdRezkaResults != null)
         }
@@ -316,7 +327,6 @@ open class MainActivity : ComponentActivity(),
             )
         )[MovieQViewModel::class.java]
         viewModel.initialize()
-        appContainer.sessionRepository.initializeCookieManager()
         webCursorController = WebCursorController(this)
         webCursorController.setPanelFocusProvider(
             WebPanelFocus(
@@ -377,9 +387,6 @@ open class MainActivity : ComponentActivity(),
         setupPlaybackAndSettings()
         searchController.restoreSnapshots()
         if (!searchController.isResultsShowing()) mainScreenView.focusInitial()
-        requireRoot().post {
-            viewModel.loadLastSearchResultsIfNeeded()
-        }
     }
 
     private fun setupPlaybackAndSettings() {
@@ -464,6 +471,7 @@ open class MainActivity : ComponentActivity(),
     }
 
     override fun onSettingsRequested() {
+        Metrics.hit(Metric.SETTINGS)
         voiceSearchController.close(restoreFocus = false)
         settingsController.show()
     }
@@ -569,7 +577,10 @@ open class MainActivity : ComponentActivity(),
     override fun onTorrentSelected(item: TorrentItem?) {
         if (item?.source == TorrentSource.HD_REZKA) {
             hdRezkaLauncher.launch(HdRezkaActivity.libraryIntent(this, item))
-        } else viewModel.cardItem = item
+        } else {
+            if (item != null) Metrics.hit(Metric.TORRENT)
+            viewModel.cardItem = item
+        }
     }
 
     override fun onContinueWatching(item: TorrentItem) {
@@ -586,6 +597,8 @@ open class MainActivity : ComponentActivity(),
     }
 
     override fun onTorrServerAppUnavailable() {
+        Metrics.hit(Metric.TORRENT_ERROR)
+        Metrics.failure(FailureAt.HANDOFF, reason = FailureKind.MISSING)
         onTorrServerCancelled()
         torrServeAppLauncher.showInstallOffer()
     }
@@ -714,7 +727,7 @@ open class MainActivity : ComponentActivity(),
     override fun onSettingsClosed() {
         mainScreenView.refreshPlaybackProgress()
         if (related && viewModel.selectedSource == SourceSearchMode.JACRED &&
-            appContainer.appPreferences.ruTrackerInteraction.jacRedUrl.isBlank()) {
+            appContainer.appPreferences.jacRedUrl.isBlank()) {
             finish()
             return
         }
@@ -736,66 +749,65 @@ open class MainActivity : ComponentActivity(),
         if (awaitingTerms) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN) showLaunchPreview = false
         if (confirmKeyGuard.shouldConsume(event)) return true
-        if (voiceSearchController.state != VoiceSearchController.State.IDLE && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) voiceSearchController.close()
-            return true
-        }
-        if (handleBack(event)) return true
         if (webCursorController.handleGlobalKey(event)) return true
         return super.dispatchKeyEvent(event)
     }
 
-    private fun handleBack(event: KeyEvent): Boolean {
-        if (event.action != KeyEvent.ACTION_UP || event.keyCode != KeyEvent.KEYCODE_BACK) return false
-        if (mainScreenView.closeHelpIfShowing()) return true
+    private fun handleBack() {
+        showLaunchPreview = false
+        if (voiceSearchController.state != VoiceSearchController.State.IDLE) {
+            voiceSearchController.close()
+            return
+        }
+        if (mainScreenView.closeHelpIfShowing()) return
         if (torrServerController.isAddInProgress()) {
             // onCancelRequested() уже вызывает callback.onTorrServerCancelled(), который сам
             // восстанавливает фокус в списке результатов — повторный прямой вызов здесь был
             // избыточным и мог приводить к двойному запросу фокуса.
             torrServerController.onCancelRequested()
-            return true
+            return
         }
 
         if (cookieSettingsController.isShowing()) {
             cookieSettingsController.close()
-            return true
+            return
         }
         if (::settingsController.isInitialized && settingsController.isShowing()) {
             settingsController.handleBackPressed()
-            return true
+            return
         }
         if ((searchController.isChallengeShowing() || authController.getWebView() != null) &&
-            webCursorController.returnToPanelOnBack()) return true
-        if (domainChallengeSite != null && authController.handleBackPressed()) return true
+            webCursorController.returnToPanelOnBack()) return
+        if (domainChallengeSite != null && authController.handleBackPressed()) return
         if (searchController.isChallengeShowing()) {
             searchController.closeChallenge(true)
-            return true
+            return
         }
         if (searchController.isResultsShowing()) {
-            if (searchController.handleResultsBackPressed()) return true
+            if (searchController.handleResultsBackPressed()) return
             searchController.closeResults()
-            return true
+            return
         }
-        if (authController.handleBackPressed()) return true
+        if (authController.handleBackPressed()) return
         if (related) {
             finish()
-            return true
+            return
         }
-        return confirmExit()
+        confirmExit()
     }
 
-    private fun confirmExit(): Boolean {
+    private fun confirmExit() {
         if (torrServerController.isAddInProgress() ||
             cookieSettingsController.isShowing() ||
             searchController.isChallengeShowing() ||
             searchController.isResultsShowing() ||
             authController.isShowing()
         ) {
-            return false
+            return
         }
 
         val now = SystemClock.elapsedRealtime()
-        if (exitInProgress) return true
+        if (exitInProgress) return
         if (now - lastBackPressedAt < AppConfig.EXIT_CONFIRM_WINDOW_MS) {
             exitInProgress = true
             viewModel.prepareForExit(onFailure = {
@@ -806,7 +818,6 @@ open class MainActivity : ComponentActivity(),
             lastBackPressedAt = now
             Toast.makeText(this, R.string.toast_press_back_again_to_exit, Toast.LENGTH_SHORT).show()
         }
-        return true
     }
 
     private fun requireRoot() = requireNotNull(mainScreenView.getRoot()) { "Main screen root is not built" }

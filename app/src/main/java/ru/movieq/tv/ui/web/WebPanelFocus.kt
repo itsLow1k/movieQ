@@ -12,18 +12,14 @@ internal class WebPanelFocus(
 ) : WebCursorController.PanelFocusProvider {
     override fun focusControlPanel(): Boolean {
         val challenge = activeSearchChallenge()
-        if (challenge == null) return authController()?.focusControlPanel() == true
-        val target = challenge.getChallengeDoneButton() ?: return false
-        target.requestFocus()
-        return true
+        val target = if (challenge != null) challenge.getChallengeDoneButton() else authController()?.getDoneButton()
+        return target?.requestFocus() == true
     }
 
     override fun focusWebContent(): Boolean {
         val challenge = activeSearchChallenge()
         val target = if (challenge != null) challenge.getChallengeWebView() else authController()?.getWebView()
-        target ?: return false
-        target.requestFocus()
-        return true
+        return target?.requestFocus() == true
     }
 
     override fun focusSiblingPanelButton(forward: Boolean) {

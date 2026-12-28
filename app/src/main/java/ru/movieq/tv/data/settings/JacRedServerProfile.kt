@@ -6,6 +6,7 @@ import ru.movieq.tv.config.JacRedServers
 
 /** Credentials belong to the complete normalized base URL, including port and path. */
 data class JacRedServerProfile(val url: String, val apiKey: String = "") {
+    override fun toString() = "JacRedServerProfile(••••)"
     val needsSaving get() = url !in JacRedServers.publicUrls || apiKey.isNotEmpty()
     fun normalized(): JacRedServerProfile {
         require(RuTrackerInteraction.isValidApiKey(apiKey)) { "Недопустимый API-ключ" }
@@ -21,15 +22,22 @@ data class JacRedServerProfile(val url: String, val apiKey: String = "") {
                 saved.filter { it.url != normalized.url && it.needsSaving }
         }
 
-        fun decode(value: String): List<JacRedServerProfile> = runCatching {
-            val array = JSONArray(value)
-            (0 until minOf(array.length(), MAX_SAVED)).mapNotNull { index ->
-                runCatching {
-                    val row = array.getJSONObject(index)
-                    JacRedServerProfile(row.getString("url"), row.optString("apiKey")).normalized()
-                }.getOrNull()
-            }.distinctBy { it.url }
-        }.getOrDefault(emptyList())
+        internal fun decodeStored(value: String): List<JacRedServerProfile> {
+            if (value.isEmpty()) return emptyList()
+            val input = org.json.JSONTokener(value)
+            val array = JSONArray(input)
+            require(input.nextClean() == '\u0000' && array.length() <= MAX_SAVED)
+            val profiles = List(array.length()) { index ->
+                val row = array.getJSONObject(index)
+                require(row.opt("url") is String && (!row.has("apiKey") || row.opt("apiKey") is String))
+                JacRedServerProfile(row.getString("url"), row.optString("apiKey")).normalized()
+            }
+            require(profiles.distinctBy { it.url }.size == profiles.size)
+            return profiles
+        }
+
+        fun decode(value: String): List<JacRedServerProfile> =
+            runCatching { decodeStored(value) }.getOrDefault(emptyList())
 
         fun encode(profiles: List<JacRedServerProfile>): String {
             require(profiles.size <= MAX_SAVED) { "Можно сохранить до $MAX_SAVED серверов" }

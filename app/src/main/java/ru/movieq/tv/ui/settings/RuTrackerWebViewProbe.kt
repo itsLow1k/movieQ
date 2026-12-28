@@ -61,9 +61,15 @@ internal class RuTrackerWebViewProbe(
             finish = { problem, available -> outcome.complete(Result(problem, available)) },
             site = site
         ) {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (!restrictRedirects || !request.isForMainFrame) return false
-                val url = request.url.toString().toHttpUrlOrNull()
+            @Suppress("OVERRIDE_DEPRECATION") // API 23
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                restrictRedirects && outsideDomain(view, url)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                restrictRedirects && request.isForMainFrame && outsideDomain(view, request.url.toString())
+
+            private fun outsideDomain(view: WebView, target: String): Boolean {
+                val url = target.toHttpUrlOrNull()
                 if (url != null && url.host == site.host && RuTrackerRequestPolicy.isTrusted(url, site)) return false
                 view.post { outcome.complete(Result("Перенаправление за пределы домена", false)) }
                 return true

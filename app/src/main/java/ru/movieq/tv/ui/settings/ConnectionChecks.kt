@@ -13,6 +13,8 @@ import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -88,7 +90,7 @@ internal class ConnectionChecks(
                 failure?.let { error ->
                     AppErrorLogger.log(
                         "ConnectionChecks",
-                        "TorrServer availability check failed for '$url'",
+                        "TorrServer availability check failed",
                         error
                     )
                 }
@@ -142,7 +144,13 @@ internal class ConnectionChecks(
         sourceJobs[source] = scope.launch {
             val checked = when (source) {
                 SourceSearchMode.HTML -> checkDomains() ?: return@launch
-                SourceSearchMode.JACRED -> checkJacRedServers()
+                SourceSearchMode.JACRED -> try {
+                    checkJacRedServers()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    jacRedStorageError
+                }
                 SourceSearchMode.RUTOR -> probeRutor(rutorOrigin, allowFallback = true).also {
                     if (rutorOrigin != preferences.rutorOrigin) return@launch
                 }
@@ -293,20 +301,27 @@ internal class ConnectionChecks(
     // An explicit choice or retry checks only that server and never selects a different one.
     fun checkSelectedJacRedServer(): Deferred<JacRedProbeResult> {
         val source = SourceSearchMode.JACRED
-        val current = preferences.ruTrackerInteraction
         cancelSourceCheck(source)
         viewModel.setRuTrackerSiteCheckState(checking = true, source = source)
         return scope.async {
             val start = SystemClock.elapsedRealtime()
-            val profile = JacRedServerProfile(current.jacRedUrl, current.jacRedApiKey)
-            val status = if (profile.url.isBlank()) noJacRedServer
-                else checkJacRedAddresses(listOf(profile), check = ::probeJacRed).status
-            val elapsedMs = SystemClock.elapsedRealtime() - start
-            val latest = preferences.ruTrackerInteraction
-            if (latest.jacRedUrl == profile.url && latest.jacRedApiKey == profile.apiKey) {
-                viewModel.setRuTrackerSiteCheckState(false, status.available, status.problem, source)
+            val status = try {
+                val current = withContext(Dispatchers.IO) { preferences.ruTrackerInteraction }
+                val profile = JacRedServerProfile(current.jacRedUrl, current.jacRedApiKey)
+                val result = if (profile.url.isBlank()) noJacRedServer
+                    else checkJacRedAddresses(listOf(profile), check = ::probeJacRed).status
+                val latest = withContext(Dispatchers.IO) { preferences.ruTrackerInteraction }
+                if (latest.jacRedUrl != profile.url || latest.jacRedApiKey != profile.apiKey) {
+                    return@async JacRedProbeResult(result, SystemClock.elapsedRealtime() - start)
+                }
+                result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                jacRedStorageError
             }
-            JacRedProbeResult(status, elapsedMs)
+            viewModel.setRuTrackerSiteCheckState(false, status.available, status.problem, source)
+            JacRedProbeResult(status, SystemClock.elapsedRealtime() - start)
         }.also { sourceJobs[source] = it }
     }
 
@@ -336,17 +351,17 @@ internal class ConnectionChecks(
     }
 
     private suspend fun checkJacRedServers(): AvailabilityResult {
-        val current = preferences.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED)
+        val current = withContext(Dispatchers.IO) { preferences.ruTrackerInteraction }.copy(mode = SourceSearchMode.JACRED)
         if (current.jacRedUrl.isBlank()) return noJacRedServer
         val profiles = JacRedServerProfile.choices(
-            preferences.getJacRedServers(), current, preferences.getHiddenJacRedServers()
+            withContext(Dispatchers.IO) { preferences.getJacRedServers() }, current, preferences.getHiddenJacRedServers()
         )
         val result = checkJacRedAddresses(profiles, check = ::probeJacRed)
         val profile = result.address ?: return result.status
-        val latest = preferences.ruTrackerInteraction
+        val latest = withContext(Dispatchers.IO) { preferences.ruTrackerInteraction }
         val active = JacRedServerProfile(latest.jacRedUrl, latest.jacRedApiKey)
         if (profile == active) return result.status
-        if (preferences.selectCheckedApiServer(current, profile)) {
+        if (withContext(Dispatchers.IO) { preferences.selectCheckedApiServer(current, profile) }) {
             onApiFallback(SourceSearchMode.JACRED)
             return result.status
         }
@@ -382,6 +397,7 @@ internal class ConnectionChecks(
 
     private companion object {
         private const val DOMAIN_CHECK_TIMEOUT_MS = 9_000L
+        private val jacRedStorageError = AvailabilityResult(false, "Не удалось прочитать или сохранить профили JacRed")
         private val noJacRedServer = AvailabilityResult(false, "Выберите сервер JacRed в настройках")
     }
 }

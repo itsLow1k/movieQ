@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Runtime credentials only; neither source code nor APK resources contain API secrets. */
+/** Personal keys are encrypted locally. The optional build default is public in the APK. */
 class PosterSettingsStore(context: Context, scope: CoroutineScope, preferencesName: String = "poster_settings",
     private val defaultKinopoiskKey: String = BuildConfig.DEFAULT_KINOPOISK_API_KEY) {
     private val preferences = context.applicationContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)

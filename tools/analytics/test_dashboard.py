@@ -1,0 +1,185 @@
+import tempfile
+import hmac
+import time
+import secrets
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+import protection
+from urllib.parse import urlencode
+from io import BytesIO
+import bcrypt
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from unittest.mock import patch
+from contextlib import closing
+
+import dashboard as d
+
+
+class StatsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for obj, attr, value in ((protection, "KEYS", root), (d, "DB", str(root / "test.db"))):
+            ctx = patch.object(obj, attr, value)
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        (root / "reports.key").write_text("00" * 32)
+        (root / "sources.pem").write_bytes(ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+    def signed(self, body, age=0):
+        minute = int(time.time() // 60) - age
+        nonce = secrets.token_hex(16)
+        msg = f"POST\n/v1/count\n{minute}\n{nonce}\n".encode() + body
+        return f"v1.{minute}.{nonce}." + hmac.digest(bytes(32), msg, "sha256").hex()
+
+    def test_replay(self):
+        body = b"actions:launch:1"
+        header = self.signed(body)
+        for payload, token, status in ((body, "", "401"), (body, self.signed(body, 6), "401"),
+                (body, self.signed(body, -7), "401"), (body+b"0", header, "401"),
+                (body, header, "204"), (body, header, "400")):
+            d.app({"REQUEST_METHOD":"POST", "PATH_INFO":"/v1/count", "CONTENT_TYPE":"application/octet-stream",
+                   "CONTENT_LENGTH":str(len(payload)), "wsgi.input":BytesIO(payload), "HTTP_X_MOVIEQ_REPORT":token},
+                  lambda result, headers: self.assertEqual(status, result[:3]))
+        with closing(d.connect()) as db:
+            self.assertEqual(db.execute("SELECT sum(n) FROM totals").fetchone()[0], 1)
+        self.assertFalse(d.valid("update", "upgraded", 2))
+        self.assertFalse(d.valid("actions", "launch", 1001))
+
+    def test_diagnostics(self):
+        day = date(2026, 12, 28)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "DB", str(Path(tmp) / "test.db")):
+            body = b"diag:1.2.5r14.player.http.403.2004" + b".abcdef01x300" * 5 + b":2"
+            for bad in (body.replace(b"player", b"secret"), body.replace(b"403", b"999"),
+                        body.replace(b"abcdef01", b"username"), body + b"\n",
+                        body.replace(b":2", b".abcdef01x500:2"), b"diag:1.2.5d14.crash.other.0.0.token:1"):
+                self.assertFalse(d.ingest(bad, day))
+            for _ in range(2):
+                result = []
+                d.app({"REQUEST_METHOD": "POST", "PATH_INFO": "/v1/count",
+                       "CONTENT_TYPE": "application/octet-stream", "CONTENT_LENGTH": str(len(body)),
+                       "HTTP_X_MOVIEQ_REPORT": self.signed(body), "wsgi.input": BytesIO(body)}, lambda status, headers: result.append(status))
+                self.assertEqual(result, ["204 No Content"])
+            page = d.dashboard(d.datetime.now(d.timezone.utc).date(), 7).decode()
+            self.assertIn("4 × HDRezka", page)
+            self.assertIn("Media3 2004", page)
+            self.assertIn("resolve_diagnostic.py", page)
+            self.assertNotIn("resolve_diagnostic.py", d.dashboard(d.datetime.now(d.timezone.utc).date() + timedelta(days=8), 7).decode())
+
+    def test_source_lists(self):
+        import json
+        import sources
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "DB", str(Path(tmp) / "test.db")):
+            def request(path, status, form=None, origin=d.ORIGIN):
+                body = urlencode(form).encode() if form else b""
+                env = {"REQUEST_METHOD": "POST" if form else "GET", "PATH_INFO": path,
+                       "CONTENT_TYPE": "application/x-www-form-urlencoded", "CONTENT_LENGTH": str(len(body)),
+                       "HTTP_ORIGIN": origin, "wsgi.input": BytesIO(body)}
+                return b"".join(d.app(env, lambda result, headers: self.assertEqual(status, result[:3])))
+            form = dict.fromkeys(sources.LABELS, "")
+            self.assertEqual(json.loads(request("/v1/sources", "200")), dict.fromkeys(form, []))
+            form.update(revision="0", rutor="A.example\nhttps://a.example/\nb.example")
+            request("/sources", "403", form, "https://foreign.example")
+            request("/sources", "303", form)
+            request("/sources", "400", form)
+            form.update(revision="1", rutor="")
+            for address in ("http://a.example", "a.example?key=123", "user@a.example", "127.0.0.1",
+                            "router.local", "a.example/path", "\n".join(f"s{i}.example" for i in range(33))):
+                request("/sources", "400", dict(form, jacred=address))
+            self.assertEqual(json.loads(request("/v1/sources", "200"))["rutor"],
+                             ["https://a.example", "https://b.example"])
+            request("/sources", "303", form)
+            self.assertEqual(json.loads(request("/v1/sources", "200"))["rutor"], [])
+
+    def test_second_factor(self):
+        import pyotp
+        import sqlite3
+        auth = Path(d.DB).with_name("htpasswd")
+        auth.write_bytes(b"fixture")
+        cookie = ""
+
+        def request(path, status, action="", code="", origin=d.ORIGIN):
+            nonlocal cookie
+            data = urlencode(dict(action=action, code=code)).encode()
+            env = {"REQUEST_METHOD": "POST" if action else "GET", "PATH_INFO": path, "QUERY_STRING": "",
+                   "CONTENT_TYPE": "application/x-www-form-urlencoded", "CONTENT_LENGTH": str(len(data)),
+                   "HTTP_ORIGIN": origin, "HTTP_COOKIE": cookie, "wsgi.input": BytesIO(data)}
+            def respond(result, headers):
+                nonlocal cookie
+                self.assertEqual(status, result[:3])
+                if "Set-Cookie" in dict(headers):
+                    cookie = dict(headers)["Set-Cookie"].split(";")[0]
+            return b"".join(d.app(env, respond))
+
+        with patch.object(d, "AUTH", auth), patch("time.time", return_value=1800000000) as clock:
+            self.assertIn(b"data:image/png", request("/security", "200"))
+            with closing(sqlite3.connect(auth.with_name("security.db"))) as db:
+                otp = pyotp.TOTP(db.execute("SELECT secret FROM otp").fetchone()[0])
+            code = otp.at(clock())
+            request("/security", "403", "enable", code, "https://foreign.example")
+            request("/security", "303", "enable", code)
+            request("/", "200")
+            request("/security", "303", "logout")
+            for path in ("/", "/password", "/sources"):
+                request(path, "303")
+            request("/security", "200", "login", code)
+            request("/", "303")
+            clock.return_value += 30
+            request("/security", "303", "login", otp.at(clock()))
+            request("/", "200")
+            auth.write_bytes(b"changed")
+            request("/", "303")
+            clock.return_value += 30
+            request("/security", "303", "login", otp.at(clock()))
+            clock.return_value += 30
+            request("/security", "303", "disable", otp.at(clock()))
+            request("/", "200")
+
+    def test_password_change(self):
+        old, new = "example-old-password", "новый-пароль-42"
+        def form(current, password, confirm):
+            return urlencode(dict(current=current, new=password, confirm=confirm)).encode()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "AUTH", Path(tmp) / "htpasswd"):
+            initial = b"movieq:" + bcrypt.hashpw(old.encode(), bcrypt.gensalt(4)) + b"\n"
+            d.AUTH.write_bytes(initial)
+            for body in (form("bad", new, new), form(old, new, old), form(old, old, old),
+                         form(old, "tiny", "tiny"), form(old, "я"*37, "я"*37)):
+                self.assertTrue(d.change_password(body))
+                self.assertEqual(d.AUTH.read_bytes(), initial)
+            body = form(old, new, new)
+            statuses = []
+            d.app({"REQUEST_METHOD": "POST", "PATH_INFO": "/password",
+                   "CONTENT_TYPE": "application/x-www-form-urlencoded", "CONTENT_LENGTH": str(len(body)),
+                   "HTTP_ORIGIN": "https://example.org", "wsgi.input": BytesIO(body)},
+                  lambda status, headers: statuses.append(status))
+            self.assertEqual(statuses, ["403 Forbidden"])
+            self.assertEqual(d.AUTH.read_bytes(), initial)
+            self.assertIsNone(d.change_password(body))
+            self.assertTrue(d.change_password(body))
+            self.assertTrue(bcrypt.checkpw(new.encode(), d.AUTH.read_bytes().strip().split(b":")[1]))
+
+    def test_only_totals(self):
+        day = date(2026, 12, 28)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "DB", str(Path(tmp) / "test.db")):
+            for body in (b"actions:launch:0", b"actions:unknown:1", b"region:RU:2",
+                         b"version:192.168.1.1:1", b"android:14:2", b"actions:search:10001",
+                         b"actions:search:1\n", b"query:test:1"):
+                self.assertFalse(d.ingest(body, day))
+            for body in (b"actions:search:4", b"actions:search:3", b"region:RU:1"):
+                self.assertTrue(d.ingest(body, day))
+            with closing(d.connect()) as db:
+                self.assertEqual(db.execute("SELECT * FROM totals ORDER BY metric").fetchall(),
+                                 [(day.isoformat(), "actions", "search", 7), (day.isoformat(), "region", "RU", 1)])
+            page = d.dashboard(day, 7).decode()
+            self.assertIn("Другие", page)
+            self.assertNotIn(">RU<", page)
+            for _ in range(4):
+                d.ingest(b"region:RU:1", day)
+            self.assertIn(">RU<", d.dashboard(day, 7).decode())
+            d.ingest(b"actions:launch:1", day + timedelta(days=365))
+            with closing(d.connect()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM totals").fetchone()[0], 1)

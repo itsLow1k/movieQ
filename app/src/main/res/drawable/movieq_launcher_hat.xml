@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="80dp" android:height="80dp"
+    android:viewportWidth="640" android:viewportHeight="640">
+    <!-- Fit the pompom inside a circular crop of the legacy tile. -->
+    <group android:translateX="107" android:translateY="96"
+        android:scaleX="10" android:scaleY="10">
+        <path android:pathData="@string/movieq_cap" android:fillColor="@color/movieq_cap_red" />
+        <path android:pathData="@string/movieq_fur" android:fillColor="@color/movieq_fur_white" />
+    </group>
+</vector>

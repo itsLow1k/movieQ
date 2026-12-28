@@ -1,21 +1,17 @@
 package ru.movieq.tv.ui.auth
 
 import android.annotation.SuppressLint
+import androidx.core.net.toUri
 import android.app.Activity
 import android.graphics.Bitmap
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.StyleSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.webkit.RenderProcessGoneDetail
 import ru.movieq.tv.ui.ChallengeChromeClient
 import android.webkit.WebResourceError
@@ -79,13 +75,6 @@ class AuthWebViewController(
     private var loginProbeJob: Job? = null
     private var statusText: TextView? = null
     private var blockedGeneration: Long? = null
-    private var controlPanel: View? = null
-    private var returnToPanelHint: TextView? = null
-    private val panelFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
-        val onSite = webView?.hasFocus() == true
-        controlPanel?.visibility = if (onSite) View.GONE else View.VISIBLE
-        returnToPanelHint?.visibility = if (onSite) View.VISIBLE else View.GONE
-    }
     private var credentials = SessionRepository.RuTrackerCredentials()
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -156,15 +145,22 @@ class AuthWebViewController(
                 Log.d(TAG, "onPageStarted document=$pageGeneration")
                 statusText?.text = "Загружаю страницу входа…"
             }
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            @Suppress("OVERRIDE_DEPRECATION") // API 23
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                blockNavigation(url.toUri(), mainFrame = true)
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                blockNavigation(request.url, request.isForMainFrame)
+
+            private fun blockNavigation(url: Uri, mainFrame: Boolean): Boolean {
                 if (challengeSite != null && challengeSite.host != sessionRepository.ruTrackerSite.host &&
-                    request.isForMainFrame && !RuTrackerRequestPolicy.isTrusted(request.url.toString(), challengeSite)
+                    mainFrame && !RuTrackerRequestPolicy.isTrusted(url.toString(), challengeSite)
                 ) {
                     statusText?.text = "Сайт перенаправил запрос за пределы ${challengeSite.host}."
-                    focusControlPanel()
+                    webCursorController.focusControlPanel()
                     return true
                 }
-                return shouldBlockUrl(request.url)
+                return shouldBlockUrl(url)
             }
 
             override fun onReceivedError(
@@ -177,7 +173,7 @@ class AuthWebViewController(
                     Log.w(TAG, "Auth WebView main frame error: ${error.errorCode} ${error.description}")
                     if (webView === view && challengeSite != null) {
                         statusText?.text = "Страница ${challengeSite.host} не загрузилась: ${error.description}."
-                        focusControlPanel()
+                        webCursorController.focusControlPanel()
                     }
                 }
             }
@@ -210,33 +206,14 @@ class AuthWebViewController(
             }
         }
         container.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        controlPanel = buildTvControlPanel(challengeSite)
-        container.addView(controlPanel, buildTvControlPanelParams())
-        returnToPanelHint = TextView(activity).apply {
-            text = SpannableString("Нажмите Назад, чтобы вернуть кнопки").apply {
-                val start = indexOf("Назад")
-                setSpan(StyleSpan(Typeface.BOLD), start, start + "Назад".length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            textSize = 14f
-            setTextColor(AppColors.TEXT_SECONDARY)
-            setPadding(UiUtils.dp(activity, 12), UiUtils.dp(activity, 6), UiUtils.dp(activity, 12), UiUtils.dp(activity, 6))
-            background = TvStyleHelper.panelBackground(activity)
-            isFocusable = false
-            isClickable = false
-            visibility = View.GONE
-        }
-        container.addView(returnToPanelHint, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = UiUtils.dp(activity, 12) })
-        container.viewTreeObserver.addOnGlobalFocusChangeListener(panelFocusListener)
-        webCursorController.attach(container, view)
-        webCursorController.useNativeNavigationByDefault()
+        val panel = buildTvControlPanel(challengeSite)
+        container.addView(panel, buildTvControlPanelParams())
+        webCursorController.attach(container, view, panel)
         val progressParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         progressParams.topMargin = UiUtils.dp(activity, 24)
         container.addView(progressBar, progressParams)
         root.addView(container, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        container.post { doneButton?.requestFocus() }
+        container.post { if (webContainer === container) webCursorController.focusControlPanel() }
         if (challengeSite == null) {
             loginProbeJob = scope.launch {
                 while (webView === view && !loginFinished) {
@@ -458,13 +435,6 @@ class AuthWebViewController(
 
     private fun finishAuthManually() { webView?.let { checkLoginState(it, manual = true) } }
     fun destroy() { close(authCompleted = false, notify = false) }
-    fun focusControlPanel(): Boolean {
-        val button = doneButton ?: return false
-        // Hidden descendants cannot receive focus: reveal the panel first.
-        controlPanel?.visibility = View.VISIBLE
-        returnToPanelHint?.visibility = View.GONE
-        return button.requestFocus()
-    }
     fun handleBackPressed(): Boolean { if (webView == null) return false; goBackOrClose(); return true }
     private fun goBackOrClose() { val view = webView; if (view != null && view.canGoBack()) view.goBack() else close(false) }
     private fun close(authCompleted: Boolean, notify: Boolean = true, rendererGone: Boolean = false) {
@@ -476,10 +446,6 @@ class AuthWebViewController(
         loginProbeJob?.cancel()
         loginProbeJob = null
         statusText = null
-        webContainer?.viewTreeObserver?.takeIf { it.isAlive }
-            ?.removeOnGlobalFocusChangeListener(panelFocusListener)
-        controlPanel = null
-        returnToPanelHint = null
         webCursorController.detach(view)
         val parent = view.parent as? ViewGroup
         if (!rendererGone) view.stopLoading()

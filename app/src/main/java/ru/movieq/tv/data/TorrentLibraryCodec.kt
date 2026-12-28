@@ -1,11 +1,13 @@
 package ru.movieq.tv.data
 
+import java.io.IOException
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
-import ru.movieq.tv.core.logging.AppErrorLogger
+import org.json.JSONTokener
+import ru.movieq.tv.domain.model.LibraryEpisode
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
-import ru.movieq.tv.domain.model.LibraryEpisode
 
 internal object TorrentLibraryCodec {
     private const val JSON_TITLE = "title"
@@ -52,15 +54,39 @@ internal object TorrentLibraryCodec {
         return array.toString()
     }
 
-    fun decode(serializedResults: String, maxItems: Int): List<TorrentItem> {
-        if (serializedResults.isEmpty()) return emptyList()
+    // A partial read must never become the authoritative list for rewriting or pruning files.
+    fun decodeStored(value: String?): List<TorrentItem> =
+        if (value == null) emptyList() else decode(value, Int.MAX_VALUE, strict = true)
+
+    private val identityFields = listOf(JSON_TITLE, JSON_URL, JSON_DOWNLOAD_URL, "magnetUrl", "releaseId", "tracker")
+
+    private fun validStoredRow(row: JSONObject): Boolean =
+        identityFields.none { row.has(it) && row.opt(it) !is String } &&
+            (!row.has("source") || TorrentSource.entries.any { it.name == row.opt("source") })
+
+    // Only for display after strict decoding failed. Never use for retention or updates.
+    fun recoverForDisplay(value: String): List<TorrentItem> = try {
+        decode(value, Int.MAX_VALUE, strict = true, partial = true)
+    } catch (_: IOException) {
+        emptyList()
+    }
+
+    fun decode(serializedResults: String, maxItems: Int): List<TorrentItem> =
+        decode(serializedResults, maxItems, strict = false)
+
+    private fun decode(
+        serializedResults: String, maxItems: Int, strict: Boolean, partial: Boolean = false
+    ): List<TorrentItem> {
+        if (!strict && serializedResults.isEmpty()) return emptyList()
         return try {
-            val array = JSONArray(serializedResults)
+            val input = JSONTokener(serializedResults)
+            val array = JSONArray(input)
+            if (strict && input.nextClean() != '\u0000') throw IOException("Некорректный конец индекса медиатеки")
             val items = ArrayList<TorrentItem>()
             var i = 0
             while (i < array.length() && items.size < maxItems) {
                 val jsonObject = array.optJSONObject(i)
-                if (jsonObject != null) {
+                if (jsonObject != null && (!strict || validStoredRow(jsonObject))) {
                     val title = jsonObject.optString(JSON_TITLE)
                     val downloadUrl = jsonObject.optString(JSON_DOWNLOAD_URL)
                     val url = jsonObject.optString(JSON_URL)
@@ -98,10 +124,10 @@ internal object TorrentLibraryCodec {
                 }
                 i++
             }
+            if (strict && !partial && items.size != array.length()) throw IOException("Неполная запись медиатеки")
             items
-        } catch (error: Exception) {
-            AppErrorLogger.log("TorrentLibraryCodec", "Failed to parse torrent library", error)
-            emptyList()
+        } catch (error: JSONException) {
+            throw IOException("Не удалось прочитать индекс медиатеки", error)
         }
     }
 

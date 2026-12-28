@@ -61,23 +61,19 @@ internal object ExternalNetwork {
 
     fun initialize(context: Context) {
         val saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val credentials = saved.getString(PROXY_CREDENTIALS, null)?.let { stored ->
-            runCatching {
-                val decoded = cipher.decrypt(stored)
-                ProxyCredentials(decoded.substringBefore(':'), decoded.substringAfter(':'))
-            }.getOrNull()
-        }
-        val loaded = NetworkSettings(
-            proxyEnabled = saved.getBoolean("proxy_enabled", false),
-            proxyAddress = saved.getString("proxy_address", "").orEmpty(),
-            proxyCredentials = credentials
+        val checked = NetworkSettings.restore(
+            saved.getBoolean("proxy_enabled", false), saved.getString("proxy_address", "").orEmpty(),
+            saved.getString(PROXY_CREDENTIALS, null), cipher::decrypt
         )
-        val checked = loaded.copy(proxyEnabled = loaded.proxy != null)
         val route = checked.proxyRoute
-        overrideClient = clientFor(route)
+        overrideClient = clientFor(checked)
         mutableSettings.value = checked
-        if (route != null) {
-            webViewReady = scope.async { applyWebViewRoute(context, route) }
+        webViewReady = when {
+            checked.blocked -> CompletableDeferred<Unit>().apply {
+                completeExceptionally(IOException(NetworkSettings.CREDENTIALS_ERROR))
+            }
+            route != null -> scope.async { applyWebViewRoute(context, route) }
+            else -> CompletableDeferred(Unit)
         }
         if (obsoleteDnsSettings.any(saved::contains)) {
             saved.edit().apply { obsoleteDnsSettings.forEach(::remove) }.apply()
@@ -93,13 +89,14 @@ internal object ExternalNetwork {
             applyLock.withLock {
                 val previous = settings.value
                 val route = next.proxyRoute
-                val routeChanged = route != previous.proxyRoute
+                require(!next.blocked) { NetworkSettings.CREDENTIALS_ERROR }
+                val routeChanged = route != previous.proxyRoute || previous.blocked
                 val encrypted = if (next.proxyCredentials == previous.proxyCredentials) null else {
                     withContext(Dispatchers.IO) {
-                        next.proxyCredentials?.let { cipher.encrypt("${it.username}:${it.password}") }.orEmpty()
+                        next.proxyCredentials?.let { cipher.encryptVerified("${it.username}:${it.password}") }.orEmpty()
                     }
                 }
-                val nextClient = if (routeChanged) clientFor(route) else overrideClient
+                val nextClient = if (routeChanged) clientFor(next) else overrideClient
                 val previousReady = webViewReady
                 val completion = if (routeChanged || previousReady.isCancelled) {
                     CompletableDeferred<Unit>().also { webViewReady = it }
@@ -114,6 +111,7 @@ internal object ExternalNetwork {
                         .putString("proxy_address", next.proxyAddress)
                         .apply {
                             when {
+                                next.credentialsUnavailable -> Unit
                                 next.proxyCredentials == null -> remove(PROXY_CREDENTIALS)
                                 encrypted != null -> putString(PROXY_CREDENTIALS, encrypted)
                             }
@@ -183,8 +181,11 @@ internal object ExternalNetwork {
         }
     }
 
-    private fun clientFor(route: ProxyRoute?): OkHttpClient? {
-        if (route == null) return null
+    private fun clientFor(settings: NetworkSettings): OkHttpClient? {
+        if (settings.blocked) return OkHttpClient.Builder()
+            .addInterceptor { throw IOException(NetworkSettings.CREDENTIALS_ERROR) }
+            .build()
+        val route = settings.proxyRoute ?: return null
         val endpoint = route.endpoint
         val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(endpoint.host, endpoint.port))
         val builder = OkHttpClient.Builder().proxy(proxy)

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -185,7 +186,7 @@ internal fun openTrailer(url: String, launch: (Intent) -> Unit): Boolean {
 @Composable
 internal fun TorrentCard(item: TorrentItem, changed: () -> Unit, close: () -> Unit, play: (TorrentItem) -> Unit) {
     val services = PosterServices.get(LocalContext.current)
-    val settings by services.settings.collectAsState()
+    val settings by services.settings.collectAsStateWithLifecycle()
     val details by produceState(TitleDetails.from(item), item, settings) {
         value = TitleDetails.from(item)
         if (settings.isEnabled) value = withContext(Dispatchers.IO) { services.details(item, settings) }

@@ -24,7 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,11 +63,15 @@ import ru.movieq.tv.BuildConfig
 import ru.movieq.tv.config.RuTrackerSite
 import ru.movieq.tv.config.TorrServerDefaults
 import ru.movieq.tv.data.AppPreferences
+import ru.movieq.tv.data.toggleNewYearTheme
+import ru.movieq.tv.ui.theme.newYearThemeEnabled
 import ru.movieq.tv.data.SessionRepository
 import ru.movieq.tv.data.network.ExternalNetwork
 import ru.movieq.tv.data.network.NetworkSettings
 import ru.movieq.tv.data.settings.CursorSettings
+import ru.movieq.tv.data.settings.RuTrackerInteraction
 import ru.movieq.tv.MovieQApp
+import ru.movieq.tv.core.logging.AppErrorLogger
 import ru.movieq.tv.data.settings.SearchSourcePreferences
 import ru.movieq.tv.data.settings.HdRezkaFeature
 import ru.movieq.tv.data.settings.SourceSearchMode
@@ -126,14 +130,14 @@ class SettingsController internal constructor(
     private var hdRezkaLoginBrowserOpen by mutableStateOf(false)
     private var closeSettingsAfterHdRezkaLogin = false
     private val posterSection = PosterSettingsSection(activity, scope)
-    private var savedInteraction by mutableStateOf(cursorPreferences.ruTrackerInteraction)
+    private var savedInteraction by mutableStateOf(RuTrackerInteraction(jacRedUrl = cursorPreferences.jacRedUrl))
     var editedSource by mutableStateOf(viewModel.selectedSource)
         private set
     private fun readInteraction() = savedInteraction.copy(mode = editedSource)
     private val connectionChecks = ConnectionChecks(
         activity, root, scope, viewModel, sessionRepository, torrServerClient, cursorPreferences,
         onApiFallback = { source ->
-            savedInteraction = cursorPreferences.ruTrackerInteraction
+            savedInteraction = RuTrackerInteraction(jacRedUrl = cursorPreferences.jacRedUrl)
             callback.onApiServerChanged(source)
         },
         onDomainFallback = ::openFallbackDomain,
@@ -158,7 +162,7 @@ class SettingsController internal constructor(
             }
         },
         onApiServerChanged = { source, showServers ->
-            savedInteraction = cursorPreferences.ruTrackerInteraction
+            savedInteraction = RuTrackerInteraction(jacRedUrl = cursorPreferences.jacRedUrl)
             callback.onApiServerChanged(source)
             val inAccount = isShowing() && source == editedSource && selectedSection == SettingsSection.ACCOUNT
             if (showServers && inAccount) {
@@ -199,11 +203,6 @@ class SettingsController internal constructor(
     private fun refreshSourceServers() { sourceDialogs.showSourceServers() }
 
     fun show() = showAccount()
-
-    fun showRuTrackerLogin() {
-        returnToAccountRow("login", SourceSearchMode.HTML)
-        ruTrackerLoginOpen = true
-    }
 
     fun showHdRezkaLogin(address: String? = null) {
         closeSettingsAfterHdRezkaLogin = !isShowing()
@@ -293,9 +292,10 @@ class SettingsController internal constructor(
         val source = editedSource
         val auth = key(source) {
             remember(source) { viewModel.observeSourceAuth(source) }
-                .collectAsState(initial = viewModel.sourceAuth(source)).value
+                .collectAsStateWithLifecycle(initialValue = viewModel.sourceAuth(source)).value
         }
-        val cursor by cursorPreferences.cursorSettingsFlow.collectAsState(initial = CursorSettings())
+        val newYear = newYearThemeEnabled()
+        val cursor by cursorPreferences.cursorSettingsFlow.collectAsStateWithLifecycle(initialValue = CursorSettings())
         val initialPosterFocusRevision = remember { posterSection.posterFocusRevision }
         val inputMode = LocalInputModeManager.current
         LaunchedEffect(posterSection.posterFocusRevision) {
@@ -349,7 +349,7 @@ class SettingsController internal constructor(
             Column(Modifier.fillMaxSize().focusProperties {
                 onEnter = { tabs[selectedSection.ordinal].requestFocus() }
                 onExit = { cancelFocusChange() }
-            }.focusGroup().tvScreen(),
+            }.focusGroup().tvScreen(newYear),
                 verticalArrangement = Arrangement.spacedBy(TvLayout.screenGap)) {
                 TvScreenHeader("Настройки", "Готово", Modifier.focusRequester(back)
                     .focusProperties {
@@ -453,7 +453,7 @@ class SettingsController internal constructor(
                                     SettingsSection.TORR_SERVER -> TorrServerSection()
                                     SettingsSection.SEARCH -> SearchSection(source)
                                     SettingsSection.CURSOR -> CursorSection(cursor)
-                                    SettingsSection.ADVANCED -> AdvancedSection()
+                                    SettingsSection.ADVANCED -> AdvancedSection(newYear)
                                     SettingsSection.NETWORK -> NetworkSection(
                                         rows, networkSaving, { choiceRequest = it }, { editorRequest = it }, ::saveNetworkSettings
                                     )
@@ -528,7 +528,7 @@ class SettingsController internal constructor(
     @Composable
     private fun RutorMirrors(auth: AuthUiState) {
         val ui = remember {
-            AddressSourceUi(
+            AddressSourceUi(ru.movieq.tv.data.settings.SourceSearchMode.RUTOR,
                 title = "Зеркала Rutor", addLabel = "Добавить зеркало", deleteLabel = "Удалить зеркало",
                 editorDescription = "Введите домен Rutor или адрес HTTPS.",
                 detailsTitle = "Доступ к Rutor", details = "Проверка отправляет служебный поисковый запрос.",
@@ -655,7 +655,7 @@ class SettingsController internal constructor(
                 }
             }
             val content by remember { sourcePreferences.observeHdRezkaContent() }
-                .collectAsState(sourcePreferences.hdRezkaContentSettings())
+                .collectAsStateWithLifecycle(remember { sourcePreferences.hdRezkaContentSettings() })
             rows.Group("Подборки и комментарии", HdRezkaFeature.WATCHING.key) {
                 HdRezkaFeature.entries.forEach { feature ->
                     val enabled = feature in content.enabled
@@ -845,7 +845,7 @@ class SettingsController internal constructor(
     }
 
     @Composable
-    private fun AdvancedSection() {
+    private fun AdvancedSection(newYear: Boolean) {
         rows.Group("Обновление приложения", "appUpdate") {
             rows.SettingRow("appUpdate", "Проверить обновления на GitHub", "Версия ${BuildConfig.VERSION_NAME}",
                 onClick = appUpdate::check)
@@ -853,9 +853,25 @@ class SettingsController internal constructor(
                 activity.startActivity(android.content.Intent(activity, ru.movieq.tv.TermsActivity::class.java))
             }
         }
+        rows.Group("Оформление", "newYear") {
+            rows.SettingRow("newYear", "Новогодняя тема", checked = newYear) {
+                scope.launch {
+                    try {
+                        activity.toggleNewYearTheme()
+                    } catch (error: java.io.IOException) {
+                        AppErrorLogger.log("SettingsController", "Cannot save theme", error)
+                        Toast.makeText(activity, "Не удалось сохранить тему", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
         rows.Group("Диагностика", "logs") {
             rows.SettingRow("logs", "Где найти журналы ошибок") {
-                choiceRequest = ChoiceRequest("Журналы ошибок", "Android/data/ru.movieq.tv/files/logs/\nerrors.log — текущий журнал\nerrors-prev.log — предыдущий журнал", "close", listOf(Choice("Закрыть", "close")), showCancel = false) { }
+                val directory = AppErrorLogger.getLogFilePath().substringBeforeLast('/')
+                choiceRequest = ChoiceRequest(
+                    "Журналы ошибок", "$directory/\nerrors.log — текущий журнал\nerrors-prev.log — предыдущий журнал",
+                    "close", listOf(Choice("Закрыть", "close")), showCancel = false
+                ) { }
             }
         }
     }

@@ -118,7 +118,7 @@ internal fun TorrentLibraryDialog(
             }
         })
     }
-    val ids = filtered.map { it.id }
+    val ids = remember(filtered) { filtered.map { it.id } }
     val requesters = remember(ids) { ids.map { FocusRequester() } }
     val tabs = remember { LibrarySection.entries.associateWith { FocusRequester() } }
     val foldersButton = remember { FocusRequester() }

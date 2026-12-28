@@ -214,11 +214,136 @@ class TorrentLibraryStoreTest {
         assertNotNull(restarted.getSavedTorrentAsync(anotherMirror))
     }
 
+    @Test fun playbackBatchReadsOneSnapshotForFiftyItemsAndSkipsInvalidFiles() = runBlocking {
+        val preferences = MemoryStore()
+        val directory = temporary.newFolder()
+        val library = TorrentLibraryStore(preferences, directory, temporary.newFolder())
+        val rows = (1..1000).map { item.copy(url = "https://rutracker.org/forum/viewtopic.php?t=$it") }
+        preferences.edit {
+            it[stringPreferencesKey("library_folders")] = """{"films":"Кино"}"""
+            it[stringPreferencesKey("library_folder_items_films")] = TorrentLibraryCodec.encode(rows)
+        }
+        val torrent = "d4:infod4:name4:testee"
+        directory.resolve("topic-1.torrent").writeText(torrent)
+        directory.resolve("topic-2.magnet").writeText("magnet:?xt=urn:btih:" + "A".repeat(40))
+        directory.resolve("topic-3.torrent").writeText("broken")
+        directory.resolve("topic-4.torrent").createNewFile()
+        directory.resolve("topic-5.torrent").writeText(torrent)
+        directory.resolve("topic-1001.torrent").writeText(torrent)
+        java.io.RandomAccessFile(directory.resolve("topic-6.torrent"), "rw").use {
+            it.setLength(ru.movieq.tv.config.AppConfig.MAX_TORRENT_SIZE_BYTES + 1L)
+        }
+        val orphan = item.copy(url = "https://rutracker.org/forum/viewtopic.php?t=1001")
+        for (size in listOf(10, 50)) {
+            val candidates = rows.take(size) + orphan
+            val before = preferences.reads
+            assertEquals(setOf(rows[0], rows[1], rows[4]), library.playableSavedItems(candidates, false))
+            assertEquals(before + 1, preferences.reads)
+            assertEquals(setOf(rows[0], rows[4]), library.playableSavedItems(candidates, true))
+            assertEquals(before + 2, preferences.reads)
+        }
+    }
+
+    @Test fun partialLibraryIsForDisplayOnlyAndSkipsUnknownSources() = runBlocking {
+        val preferences = MemoryStore()
+        val directory = temporary.newFolder()
+        val file = directory.resolve("topic-99.magnet").apply { writeText("keep") }
+        val library = TorrentLibraryStore(preferences, directory, temporary.newFolder())
+        val recent = stringPreferencesKey("launched_torrents")
+        val favorite = stringPreferencesKey("favorite_torrents")
+        val valid = TorrentLibraryCodec.encode(listOf(item))
+        val badRow = """{"title":"Future","url":"https://example.test","source":"FUTURE"}"""
+        preferences.edit {
+            it[recent] = "[null,$badRow," + valid.drop(1)
+            it[favorite] = valid
+            it[stringPreferencesKey("library_folders")] = "{"
+        }
+        val before = preferences.data.value
+        val snapshot = library.getLibrary()
+        assertTrue(snapshot.incomplete)
+        assertEquals(item, snapshot.entries.single().item)
+        assertTrue(snapshot.entries.single().favorite)
+        assertEquals(before, preferences.data.value)
+        assertEquals("keep", file.readText())
+        assertTrue(runCatching { library.getLaunchedTorrentsAsync() }.exceptionOrNull() is java.io.IOException)
+        preferences.edit { it[favorite] = "[" }
+        assertEquals(item, library.getLibrary().entries.single().item)
+        preferences.edit {
+            it[recent] = valid
+            it.remove(favorite)
+            it.remove(stringPreferencesKey("library_folders"))
+        }
+        assertFalse(library.getLibrary().incomplete)
+    }
+
+    @Test fun brokenIndexesNeverEraseHistoryOrPayloads() = runBlocking {
+        for ((key, raw) in listOf(
+            "launched_torrents" to "[",
+            "launched_torrents" to """[{"title":"Film","url":"https://example.test","source":"FUTURE"}]""",
+            "launched_torrents" to """[{"title":"Missing URL"}]""",
+            "launched_torrents" to """[{"title":"Film","url":null}]""",
+            "launched_torrents" to "[]trailing",
+            "favorite_torrents" to "[null]",
+            "library_folders" to "{",
+            "library_folders" to """{"x":""}"""
+        )) {
+            val preferences = MemoryStore()
+            val directory = temporary.newFolder()
+            val legacy = temporary.newFolder()
+            val file = directory.resolve("topic-1.magnet").apply { writeText("keep") }
+            val index = stringPreferencesKey(key)
+            preferences.edit { it[index] = raw }
+            repeat(2) {
+                val store = TorrentLibraryStore(preferences, directory, legacy)
+                val failure = runCatching { store.getLaunchedTorrentsAsync() }.exceptionOrNull()
+                assertTrue("Unexpected result for $key: $failure", failure is java.io.IOException)
+                assertEquals(raw, preferences.data.value[index])
+                assertEquals("keep", file.readText())
+            }
+        }
+    }
+
+    @Test fun anInvalidRecentIndexBlocksRewritesAndCleanup() = runBlocking {
+        val preferences = MemoryStore()
+        val key = stringPreferencesKey("launched_torrents")
+        preferences.edit { it[key] = "[" }
+        val directory = temporary.newFolder()
+        val library = TorrentLibraryStore(preferences, directory, temporary.newFolder())
+        val pending = directory.resolve("topic-1.magnet").apply { writeText("keep") }
+        val attempts = listOf<suspend () -> Unit>(
+            { library.updateRecentLimit(1) { it[RECENT_TORRENT_LIMIT_KEY] = 1 } },
+            { library.clearSearchHistory() },
+            { library.removeTorrentAsync(item) },
+            { library.savePreparedTorrentAsync(item, SavedTorrent.Magnet("magnet:?xt=urn:btih:" + "B".repeat(40))) }
+        )
+        for (attempt in attempts) {
+            assertTrue(runCatching { attempt() }.exceptionOrNull() is java.io.IOException)
+            assertEquals("[", preferences.data.value[key])
+            assertEquals("keep", pending.readText())
+        }
+    }
+
+    @Test fun newReaderPreservesPendingTorrServeHandoff() = runBlocking {
+        val legacy = temporary.newFolder()
+        val pending = legacy.resolve("handoff-123.torrent").apply { writeText("waiting") }
+        val obsolete = legacy.resolve("topic-1.torrent").apply { writeText("old") }
+        TorrentLibraryStore(MemoryStore(), temporary.newFolder(), legacy).getLaunchedTorrentsAsync()
+        assertEquals("waiting", pending.readText())
+        assertFalse(obsolete.exists())
+    }
+
     private fun store(preferences: MemoryStore) =
         TorrentLibraryStore(preferences, temporary.newFolder(), temporary.newFolder())
 
     private class MemoryStore : DataStore<Preferences> {
-        override val data = MutableStateFlow<Preferences>(emptyPreferences())
+        private val state = MutableStateFlow<Preferences>(emptyPreferences())
+        var reads = 0
+            private set
+        override val data: MutableStateFlow<Preferences>
+            get() {
+                reads++
+                return state
+            }
         var writes = 0
             private set
 

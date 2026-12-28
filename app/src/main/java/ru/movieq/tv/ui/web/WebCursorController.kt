@@ -8,6 +8,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -18,6 +19,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.TextView
 import ru.movieq.tv.ui.common.UiUtils
+import ru.movieq.tv.ui.theme.TvStyleHelper
 import ru.movieq.tv.ui.theme.AppColors
 import ru.movieq.tv.data.AppPreferences
 import ru.movieq.tv.data.settings.CursorSettings
@@ -44,28 +46,16 @@ class WebCursorController(private val context: Context) {
     private var cursorY = 0f
     private var nativeNavigationMode = false
     private val inputState = CursorInputState()
-    private var navigationHint: TextView? = null
+    private var controlPanel: View? = null
+    private var returnToPanelHint: TextView? = null
     private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
-        updateNavigationHint()
+        updateVisibility()
     }
 
     fun bindNavigationHint(view: TextView) {
-        navigationHint = view
-        updateNavigationHint()
-    }
-
-    private fun updateNavigationHint() {
-        cursorView.visibility = if (nativeNavigationMode || targetWebView?.hasFocus() != true) View.INVISIBLE else View.VISIBLE
-        val text = when {
-            targetWebView?.hasFocus() == false ->
-                "Вверх — на сайт. Назад на сайте — к «Готово».\nУдержание ввода активирует курсор."
-            nativeNavigationMode ->
-                "Назад — к «Готово». Удержание ввода активирует курсор..\nСейчас: обычное управление сайтом."
-            else ->
-                "Назад — к «Готово». Удержание ввода активирует курсор..\nКурсор: наведите круг на ссылку и нажмите OK."
-        }
-        navigationHint?.text = SpannableString(text).apply {
-            listOf("OK", "Назад", "Вверх", "«Готово»").forEach { key ->
+        val text = "Вверх — скрыть кнопки и перейти на сайт. Назад — вернуть кнопки.\nУдерживайте OK, чтобы переключить курсор."
+        view.text = SpannableString(text).apply {
+            listOf("OK", "Назад", "Вверх").forEach { key ->
                 Regex(Regex.escape(key)).findAll(text).forEach { match ->
                     val start = match.range.first
                     val end = match.range.last + 1
@@ -76,6 +66,13 @@ class WebCursorController(private val context: Context) {
         }
     }
 
+    private fun updateVisibility() {
+        val onSite = targetWebView?.hasFocus() == true
+        cursorView.visibility = if (onSite && !nativeNavigationMode) View.VISIBLE else View.INVISIBLE
+        controlPanel?.visibility = if (onSite) View.GONE else View.VISIBLE
+        returnToPanelHint?.visibility = if (onSite) View.VISIBLE else View.GONE
+    }
+
     fun setPanelFocusProvider(panelFocusProvider: PanelFocusProvider?) {
         this.panelFocusProvider = panelFocusProvider
     }
@@ -84,13 +81,13 @@ class WebCursorController(private val context: Context) {
     fun returnToPanelOnBack(): Boolean {
         val webView = targetWebView ?: return false
         if (host == null || !webView.hasFocus()) return false
-        if (!focusControlPanelWithHint()) return false
+        if (!focusControlPanel()) return false
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
             ?.hideSoftInputFromWindow(webView.windowToken, 0)
         return true
     }
 
-    fun attach(host: FrameLayout, target: WebView, requestFocus: Boolean = true) {
+    fun attach(host: FrameLayout, target: WebView, panel: View? = null) {
         this.host?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
         inputState.reset()
         settingsJob?.cancel()
@@ -99,10 +96,12 @@ class WebCursorController(private val context: Context) {
         }
         this.host = host
         targetWebView = target
+        nativeNavigationMode = true
+        controlPanel = panel
+        if (panel != null) addReturnHint(host)
         host.viewTreeObserver.addOnGlobalFocusChangeListener(focusListener)
-        updateNavigationHint()
+        updateVisibility()
         (cursorView.parent as? ViewGroup)?.removeView(cursorView)
-        cursorView.visibility = if (nativeNavigationMode) View.INVISIBLE else View.VISIBLE
         host.addView(cursorView, FrameLayout.LayoutParams(CURSOR_SIZE, CURSOR_SIZE))
         host.post {
             if (this.host !== host || targetWebView !== target) return@post
@@ -111,16 +110,27 @@ class WebCursorController(private val context: Context) {
                 cursorY = maxOf(CURSOR_SIZE.toFloat(), host.height / 2f)
             }
             move(0f, 0f)
-            if (requestFocus) target.requestFocus()
         }
     }
 
-    fun useNativeNavigationByDefault() {
-        nativeNavigationMode = true
-        inputState.reset()
-        cursorView.visibility = View.INVISIBLE
-        targetWebView?.requestFocus()
-        updateNavigationHint()
+    private fun addReturnHint(host: FrameLayout) {
+        returnToPanelHint = TextView(context).apply {
+            text = SpannableString("Нажмите Назад, чтобы вернуть кнопки").apply {
+                val start = indexOf("Назад")
+                setSpan(StyleSpan(Typeface.BOLD), start, start + "Назад".length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            textSize = 14f
+            setTextColor(AppColors.TEXT_SECONDARY)
+            setPadding(UiUtils.dp(context, 12), UiUtils.dp(context, 6), UiUtils.dp(context, 12), UiUtils.dp(context, 6))
+            background = TvStyleHelper.panelBackground(context)
+            isFocusable = false
+            isClickable = false
+            visibility = View.GONE
+        }
+        host.addView(returnToPanelHint, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = UiUtils.dp(context, 12) })
     }
 
     fun handleKey(event: KeyEvent): Boolean {
@@ -145,9 +155,7 @@ class WebCursorController(private val context: Context) {
                 )
                 when (keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> move(0f, -step)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> if (isCursorNearBottom()) {
-                        focusControlPanelWithHint(); return true
-                    } else move(0f, step)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> move(0f, step)
                     KeyEvent.KEYCODE_DPAD_LEFT -> move(-step, 0f)
                     else -> move(step, 0f)
                 }
@@ -162,9 +170,13 @@ class WebCursorController(private val context: Context) {
     }
 
     fun handleGlobalKey(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && targetWebView?.hasFocus() == false) {
+            // Keep Android focus search from moving off the panel before key-up.
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) focusWebContent()
+            return true
+        }
         if (handleKey(event)) return true
-        if (event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_MENU && focusControlPanelWithHint()) return true
-        if (event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && targetWebView != null && targetWebView?.hasFocus() == false && focusWebContent()) return true
+        if (event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_MENU && focusControlPanel()) return true
         return false
     }
 
@@ -173,7 +185,8 @@ class WebCursorController(private val context: Context) {
         settingsJob?.cancel()
         settingsJob = null
         host?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
-        navigationHint = null
+        controlPanel = null
+        returnToPanelHint = null
         (cursorView.parent as? ViewGroup)?.removeView(cursorView)
         targetWebView = null
         host = null
@@ -205,8 +218,7 @@ class WebCursorController(private val context: Context) {
             val longPress = event.isLongPress || event.repeatCount > 0
             if (inputState.confirmDown(longPress)) {
                 nativeNavigationMode = !nativeNavigationMode
-                focusWebContent()
-                updateNavigationHint()
+                updateVisibility()
             }
             // Consume every repeat, even if the mode changed on the first repeat.
             return longPress
@@ -217,20 +229,20 @@ class WebCursorController(private val context: Context) {
         return false
     }
 
-    private fun focusControlPanelWithHint(): Boolean {
-        if (panelFocusProvider?.focusControlPanel() != true) return false
+    fun focusControlPanel(): Boolean {
+        // A button inside a GONE panel cannot take focus.
+        controlPanel?.visibility = View.VISIBLE
+        val focused = panelFocusProvider?.focusControlPanel() == true
         inputState.resetMovement()
-        updateNavigationHint()
-        return true
+        updateVisibility()
+        return focused
     }
 
     private fun focusWebContent(): Boolean {
         if (panelFocusProvider?.focusWebContent() != true) return false
-        cursorView.visibility = if (nativeNavigationMode) View.INVISIBLE else View.VISIBLE
-        updateNavigationHint()
+        updateVisibility()
         return true
     }
-    private fun isCursorNearBottom(): Boolean = host?.let { cursorY >= it.height - CURSOR_SIZE * 2f } == true
 
     private fun move(dx: Float, dy: Float) {
         val h = host ?: return

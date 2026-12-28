@@ -51,8 +51,8 @@ class AuthPrefillOriginTest {
                     loginUrl
                 )
                 web.evaluateJavascript(script) {
-                    web.evaluateJavascript("Array.from(document.querySelectorAll('input')).map(function(x){return x.value}).join('|')") { raw ->
-                        values = JSONTokener(raw).nextValue() as String
+                    web.evaluateJavascript("Array.prototype.slice.call(document.querySelectorAll('input')).map(function(x){return x.value}).join('|')") { raw ->
+                        values = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
                         inspected.countDown()
                     }
                 }

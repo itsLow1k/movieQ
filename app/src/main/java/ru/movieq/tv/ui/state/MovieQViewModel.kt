@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.state
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.Metric
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -102,6 +105,7 @@ class MovieQViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Metrics.failure(FailureAt.STORAGE, error)
                 AppErrorLogger.log("MovieQViewModel", message, error)
                 errorMessages.trySend(message)
                 onFailure()
@@ -124,8 +128,22 @@ class MovieQViewModel(
 
     fun initialize(sessionData: SessionRepository.SessionData? = null) {
         sessionData?.let(::updateAuth)
-        if (initialized) return
+        if (initialized) {
+            // A recreated Activity can return from playback with a retained ViewModel.
+            refreshSearchHistory()
+            if (lastResultsLoaded) refreshOpenedItems() else loadLastSearchResultsIfNeeded()
+            return
+        }
         initialized = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { searchRepository.migrateJacRed() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                errorMessages.trySend("Не удалось перенести настройки JacRed. Проверьте хранилище устройства.")
+            }
+        }
         launchOperation("Не удалось загрузить историю запросов") {
             val history = withContext(Dispatchers.IO) { searchRepository.getHistoryAsync() }
             updateSearchHistory(history)
@@ -134,10 +152,7 @@ class MovieQViewModel(
             val settings = withContext(Dispatchers.IO) { torrServerSettingsRepository.getSettingsAsync() }
             updateTorrServerSettings(settings)
         }
-        launchOperation("Не удалось загрузить настройки поиска") {
-            val settings = withContext(Dispatchers.IO) { searchRepository.getSettingsAsync() }
-            updateSearchSettings(settings)
-        }
+        loadLastSearchResultsIfNeeded()
     }
 
     internal suspend fun awaitInitialTorrServerSettings() {
@@ -150,7 +165,15 @@ class MovieQViewModel(
         launchOperation("Не удалось загрузить сохранённые торренты", onFailure = { lastResultsLoaded = false }) {
             val settings = withContext(Dispatchers.IO) { searchRepository.getSettingsAsync() }
             updateSearchSettings(settings)
-            val retained = withContext(Dispatchers.IO) { searchRepository.getLaunchedTorrentsAsync() }
+            val retained = try {
+                withContext(Dispatchers.IO) { searchRepository.getLaunchedTorrentsAsync() }
+            } catch (failure: java.io.IOException) {
+                if (refreshLibraryState()) {
+                    lastResultsLoaded = false
+                    return@launchOperation
+                }
+                throw failure
+            }
             val results = if (settings.showLaunchedOnMain) retained else emptyList()
             updateSearchResults(results)
             refreshLibraryState()
@@ -306,10 +329,6 @@ class MovieQViewModel(
         searchRepository.getSavedTorrentAsync(item)
     }
 
-    suspend fun getSavedTorrentFile(item: TorrentItem) = withContext(Dispatchers.IO) {
-        searchRepository.getSavedTorrentFileAsync(item)
-    }
-
     suspend fun savePreparedTorrent(item: TorrentItem, content: SavedTorrent, status: WatchStatus? = null) {
         storageMutex.withLock {
             val retained = withContext(Dispatchers.IO) {
@@ -322,9 +341,11 @@ class MovieQViewModel(
         }
     }
 
-    private suspend fun refreshLibraryState() {
+    private suspend fun refreshLibraryState(): Boolean {
         val library = withContext(Dispatchers.IO) { searchRepository.getLibrary() }
         _searchState.update { it.copy(library = library.entries, libraryFolders = library.folders, libraryLoading = false) }
+        if (library.incomplete) errorMessages.trySend("Часть медиатеки не удалось прочитать. Показаны доступные записи.")
+        return library.incomplete
     }
 
     fun refreshTorrentLibrary() {
@@ -335,6 +356,7 @@ class MovieQViewModel(
     }
 
     internal fun toggleTorrentFavorite(item: TorrentItem, onSaved: (Boolean) -> Unit) {
+        Metrics.hit(Metric.FAVORITE)
         launchOperation("Не удалось изменить избранное") {
             val favorite = withContext(Dispatchers.IO) { searchRepository.toggleTorrentFavoriteAsync(item) }
             refreshRecentAndLibrary()

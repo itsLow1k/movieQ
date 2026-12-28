@@ -43,7 +43,7 @@ internal suspend fun <T> withRutorFallback(
         val alternate = RutorSite.mirrors.firstOrNull { it != origin && it in saved } ?: throw error
         RutorResponse(request(RutorClient(alternate)), RutorSite.origin(alternate)!!.host)
     }
-} ?: throw IOException("Rutor: истекло время запроса.")
+} ?: throw java.net.SocketTimeoutException("Rutor: истекло время запроса.")
 
 internal class RutorClient(input: String, httpClient: OkHttpClient? = null) {
     private val mirror = requireNotNull(RutorSite.origin(input))
@@ -81,7 +81,7 @@ internal class RutorClient(input: String, httpClient: OkHttpClient? = null) {
             val page = try {
                 val remaining = SEARCH_TIMEOUT_MS - deadline.elapsedNow().inWholeMilliseconds
                 withTimeoutOrNull(remaining) { loadPage(url, initialUrl) }
-                    ?: throw IOException("Rutor: истекло время поиска.")
+                    ?: throw java.net.SocketTimeoutException("Rutor: истекло время поиска.")
             } catch (error: IOException) {
                 if (items.isEmpty()) throw error
                 return RutorSearchResult(items.values.toList(), partial = true)
@@ -158,7 +158,7 @@ internal class RutorClient(input: String, httpClient: OkHttpClient? = null) {
                 when {
                     response.code in redirectCodes -> Redirect(url.resolve(response.header("Location").orEmpty()))
                     response.isSuccessful -> Body(read(response))
-                    else -> throw IOException("Rutor: HTTP " + response.code + ".")
+                    else -> throw ru.movieq.tv.data.network.ApiHttpException(response.code, "Rutor: HTTP " + response.code + ".")
                 }
             }
             when (result) {

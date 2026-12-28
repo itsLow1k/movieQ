@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.search
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import android.app.Activity
 import android.webkit.WebView
 import android.widget.Button
@@ -150,6 +152,8 @@ class SearchController(
         }
     }
 
+    private var searchStarted = 0L
+
     private fun prepareAndStartSearch(query: String) {
         if (!searchInProgress) return
         if (!viewModel.authState.value.ruTrackerSearchAvailable) {
@@ -157,6 +161,7 @@ class SearchController(
             return
         }
         stopSearchWork()
+        searchStarted = Metrics.search(viewModel.selectedSource)
         if (viewModel.selectedSource == SourceSearchMode.HTML) {
             val generation = searchGeneration
             searchLaunchJob = scope.launch {
@@ -180,6 +185,7 @@ class SearchController(
                 } catch (error: Exception) {
                     if (generation == searchGeneration && searchInProgress) {
                         searchLaunchJob = null
+                        Metrics.failure(FailureAt.WEB, error)
                         showSearchResults(query, emptyList(), error.message ?: "Не удалось открыть WebView")
                     }
                 }
@@ -212,6 +218,7 @@ class SearchController(
                     source == viewModel.selectedSource && origin == address(source)) {
                     searchLaunchJob = null
                     if (source != SourceSearchMode.RUTOR) AppErrorLogger.log("SearchController", "$sourceName search failed", error)
+                    Metrics.failure(if (source == SourceSearchMode.RUTOR) FailureAt.RUTOR else FailureAt.JACRED, error)
                     val message = error.message ?: "ошибка соединения"
                     showSearchResults(query, emptyList(), if (message.startsWith("$sourceName:")) message else "$sourceName: $message")
                 }
@@ -239,7 +246,7 @@ class SearchController(
     private val addresses = ru.movieq.tv.data.settings.SearchSourcePreferences(activity)
     private fun address(source: SourceSearchMode) = when (source) {
         SourceSearchMode.HTML -> addresses.readRuTrackerSite().origin
-        SourceSearchMode.JACRED -> addresses.ruTrackerInteraction.jacRedUrl
+        SourceSearchMode.JACRED -> addresses.jacRedUrl
         SourceSearchMode.HD_REZKA -> addresses.hdRezkaOrigin
         SourceSearchMode.RUTOR -> addresses.rutorOrigin
     }
@@ -301,6 +308,8 @@ class SearchController(
     }
     private fun showSearchLoading(query: String?) { viewModel.setMainContentFocusBlocked(true); searchResultsView.showLoading(query) }
     private fun showSearchResults(query: String?, items: List<TorrentItem>, error: String?, warning: String? = null) {
+        Metrics.finishSearch(searchStarted, error != null)
+        searchStarted = 0L
         if (error == null && pendingChallengeQuery == query && query != null) viewModel.saveSearchQuery(query)
         stopSearchWork()
         val settings = viewModel.settingsState.value.search

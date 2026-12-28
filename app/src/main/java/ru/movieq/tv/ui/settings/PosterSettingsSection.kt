@@ -3,7 +3,7 @@ package ru.movieq.tv.ui.settings
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,9 +27,9 @@ internal class PosterSettingsSection(
 
     @Composable
     fun Content(rows: SettingsRows, showChoice: (ChoiceRequest) -> Unit, showEditor: (EditorRequest) -> Unit) {
-        val posterSettings by posters.settings.collectAsState()
-        val posterProblem = posters.problem.collectAsState().value
-        val posterStorageProblem = posters.store.problem.collectAsState().value
+        val posterSettings by posters.settings.collectAsStateWithLifecycle()
+        val posterProblem = posters.problem.collectAsStateWithLifecycle().value
+        val posterStorageProblem = posters.store.problem.collectAsStateWithLifecycle().value
         rows.Group("Постеры раздач", "posterEnabled") {
             rows.SettingRow("posterEnabled", "Показывать постеры",
                 enabled = !posterSaving, checked = posterSettings.isEnabled) {

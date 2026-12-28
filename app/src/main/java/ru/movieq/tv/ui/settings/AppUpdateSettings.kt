@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.Metric
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -56,12 +59,13 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Metrics.failure(FailureAt.CHECK, error)
                 AppErrorLogger.log("AppUpdateSettings", "Не удалось проверить обновления при запуске", error)
             }
         }
     }
 
-    fun check() = runTask("Проверяем обновления…", "Не удалось проверить обновления") {
+    fun check() = runTask("Проверяем обновления…", "Не удалось проверить обновления", FailureAt.CHECK) {
         val asset = MovieQRelease.check()
         if (asset == null) showMessage("Обновлений нет", "На телевизоре установлена актуальная версия movieQ.")
         else showUpdate(asset)
@@ -70,6 +74,7 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
     internal fun showUpdate(asset: MovieQRelease.Asset, returning: Boolean = false) {
         val title = "Доступна версия ${asset.version}"
         val canDownload = activity.packageName == MovieQRelease.PACKAGE
+        if (canDownload && !returning) Metrics.hit(Metric.OFFER)
         val message = if (canDownload) "Установлена версия ${BuildConfig.VERSION_NAME}."
             else "Обновление с GitHub доступно для обычной сборки movieQ."
         val choices = buildList {
@@ -95,8 +100,17 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
                         scrollDescription = true, onCancel = back) { back() }
                 }
                 "skip" -> decline()
-                "download" -> runTask("Скачиваем movieQ…", "Не удалось скачать обновление") {
-                    val apk = MovieQRelease.download(activity, asset)
+                "download" -> runTask("Скачиваем movieQ…", "Не удалось скачать обновление", FailureAt.DOWNLOAD) {
+                    Metrics.hit(Metric.DOWNLOAD)
+                    val apk = try {
+                        MovieQRelease.download(activity, asset)
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        Metrics.hit(Metric.UPDATE_ERROR)
+                        throw error
+                    }
+                    Metrics.hit(Metric.DOWNLOADED)
                     showInstall(apk, asset.version)
                 }
             }
@@ -133,12 +147,13 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         try {
             activity.startActivity(intent)
         } catch (error: RuntimeException) {
+            Metrics.failure(FailureAt.INSTALL, error)
             AppErrorLogger.log("AppUpdateSettings", "Cannot start update action", error)
             showMessage("Установка недоступна", message)
         }
     }
 
-    private fun runTask(title: String, errorTitle: String, task: suspend () -> Unit) {
+    private fun runTask(title: String, errorTitle: String, at: FailureAt, task: suspend () -> Unit) {
         work?.cancel()
         showMessage(title, "Подключение к GitHub", button = "Отмена")
         work = scope.launch {
@@ -147,6 +162,7 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Metrics.failure(at, error)
                 AppErrorLogger.log("AppUpdateSettings", errorTitle, error)
                 val message = (error as? IllegalStateException)?.message
                     ?: "Проверьте подключение к GitHub и повторите попытку."

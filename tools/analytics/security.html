@@ -1,0 +1,17 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>movieQ · Защита входа</title>
+<style>
+*{{box-sizing:border-box}}body{{max-width:510px;margin:4vh auto;padding:18px;background:#0a101c;color:#edf2fa;font:16px/1.5 system-ui,sans-serif}}
+header{{display:flex;align-items:center;justify-content:space-between}}b{{font-size:26px;letter-spacing:-1px}}
+span,a{{color:#65e8c2}}a{{text-decoration:none}}a:hover{{text-decoration:underline}}
+section{{margin-top:24px;padding:24px;border:1px solid #243149;border-radius:18px;background:#121c2c}}
+h1{{font-size:25px;margin:0 0 16px}}p{{color:#b9c9de}}code{{display:block;text-align:center;overflow-wrap:anywhere;user-select:all}}
+img{{display:block;width:220px;max-width:100%;margin:12px auto;border-radius:8px}}
+input,button{{width:100%;margin:8px 0;padding:12px;border-radius:10px;font:inherit}}
+input{{border:1px solid #435471;background:#0a101c;color:white;letter-spacing:5px}}
+button{{background:#65e8c2;color:#06241e;border:0;font-weight:650;cursor:pointer}}
+button[value=disable]{{background:#ffd1c2}}[role=alert]{{color:#ffb6a4}}
+</style><header><b>movie<span>Q</span></b>{back}</header>
+<section><h1>Двухфакторный вход</h1>{intro}<p role="alert">{notice}</p>
+<form action="/security" method="post"><label>Шестизначный код<input name="code" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" autocomplete="one-time-code" required></label>
+<button name="action" value="{action}">{label}</button></form></section></html>

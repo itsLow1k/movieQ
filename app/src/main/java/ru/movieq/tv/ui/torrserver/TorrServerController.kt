@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.torrserver
 
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.FailureKind
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -120,7 +123,8 @@ class TorrServerController(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (requestId != current) return@launch
-                AppErrorLogger.log("TorrServerController", "Failed to open torrent '${torrent.title}'", error)
+                Metrics.failure(FailureAt.TORRENT, error)
+                AppErrorLogger.log("TorrServerController", "Failed to open torrent from ${torrent.source.label}", error)
                 hideLoading(invalidate = true, cancelOpenJob = false)
                 callback?.onTorrServerCancelled()
                 Toast.makeText(
@@ -144,6 +148,7 @@ class TorrServerController(
         timeoutJob = scope.launch {
             delay(viewModel.settingsState.value.torrServer.addTimeoutMs)
             if (isActive(current)) {
+                Metrics.failure(FailureAt.TORRENT, reason = FailureKind.TIMEOUT)
                 hideLoading(invalidate = true)
                 // Без этого коллбэка фокус в списке найденных торрентов не восстанавливался
                 // после таймаута (только после явной отмены пользователем), из-за чего
@@ -205,7 +210,7 @@ class TorrServerController(
             callback?.onTorrServerActivityStarted()
             return true
         } catch (error: Exception) {
-            AppErrorLogger.log("TorrServerController", "Explicit TorrServe intent failed for '${torrent.title}', trying implicit intent", error)
+            AppErrorLogger.log("TorrServerController", "Explicit TorrServe intent failed, trying implicit intent", error)
             return openImplicitTorrServeIntent(intent)
         }
     }
@@ -220,6 +225,7 @@ class TorrServerController(
             if (callback != null) callback.onTorrServerAppUnavailable()
             else Toast.makeText(activity, "Не найдено приложение для открытия раздачи", Toast.LENGTH_LONG).show()
         } catch (error: Exception) {
+            Metrics.failure(FailureAt.HANDOFF, error)
             AppErrorLogger.log("TorrServerController", "Implicit TorrServe intent failed", error)
             callback?.onTorrServerCancelled()
             Toast.makeText(activity, "Не удалось открыть раздачу в TorrServe", Toast.LENGTH_LONG).show()

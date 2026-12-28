@@ -1,7 +1,7 @@
 package ru.movieq.tv.ui.settings
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import ru.movieq.tv.data.network.ExternalNetwork
 import ru.movieq.tv.data.network.NetworkSettings
@@ -15,12 +15,20 @@ internal fun NetworkSection(
     showEditor: (EditorRequest) -> Unit,
     save: (NetworkSettings) -> Unit
 ) {
-    val network by ExternalNetwork.settings.collectAsState()
+    val network by ExternalNetwork.settings.collectAsStateWithLifecycle()
     fun editProxy(enableOnSave: Boolean) {
         showEditor(EditorRequest(
             "Адрес HTTP-прокси", "Введите адрес и порт, например proxy.example:8080.",
             network.proxyAddress,
-            validate = { if (NetworkSettings.parseProxy(it) == null) "Укажите адрес и порт HTTP-прокси" else null }
+            validate = {
+                val endpoint = NetworkSettings.parseProxy(it)
+                when {
+                    endpoint == null -> "Укажите адрес и порт HTTP-прокси"
+                    network.credentialsUnavailable && endpoint != NetworkSettings.parseProxy(network.proxyAddress) ->
+                        "Сначала укажите новые данные прокси или выберите «Без авторизации»."
+                    else -> null
+                }
+            }
         ) { value ->
             save(network.withProxyAddress(requireNotNull(NetworkSettings.parseProxy(value)), enableOnSave))
         })
@@ -29,6 +37,7 @@ internal fun NetworkSection(
     rows.Group("Прокси", "proxyMode") {
         val proxyModeSummary = when {
             saving -> "Сохраняем…"
+            network.blocked -> "Прокси заблокирован. Проверьте авторизацию."
             network.proxyEnabled -> "Внешний HTTP-прокси"
             else -> "Настройки Android"
         }
@@ -54,7 +63,11 @@ internal fun NetworkSection(
         val credentials = network.proxyCredentials
         rows.SettingRow(
             "proxyAuth", "Авторизация HTTP-прокси",
-            if (credentials == null) "Без авторизации" else "Логин и пароль сохранены"
+            when {
+                network.credentialsUnavailable -> "Не удалось прочитать данные. Введите заново или выберите «Без авторизации»."
+                credentials == null -> "Без авторизации"
+                else -> "Логин и пароль сохранены"
+            }
         ) {
             if (saving) return@SettingRow
             val address = NetworkSettings.parseProxy(network.proxyAddress)
@@ -77,11 +90,11 @@ internal fun NetworkSection(
                             password = true,
                             validate = { if (!ProxyCredentials.validPassword(it)) "Введите корректный пароль" else null }
                         ) { password ->
-                            save(network.copy(proxyCredentials = ProxyCredentials(username, password)))
+                            save(network.copy(proxyCredentials = ProxyCredentials(username, password), credentialsUnavailable = false))
                         })
                     })
                 } else {
-                    save(network.copy(proxyCredentials = null))
+                    save(network.copy(proxyCredentials = null, credentialsUnavailable = false))
                 }
             })
         }

@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="90dp"
+    android:viewportWidth="640" android:viewportHeight="360">
+    <!-- Align to the 127 px mark in the 640 px TV banner. -->
+    <group android:translateX="142.5" android:translateY="118.5"
+        android:scaleX="3.024" android:scaleY="3.024">
+        <path android:pathData="@string/movieq_cap" android:fillColor="@color/movieq_cap_red" />
+        <path android:pathData="@string/movieq_fur" android:fillColor="@color/movieq_fur_white" />
+    </group>
+</vector>

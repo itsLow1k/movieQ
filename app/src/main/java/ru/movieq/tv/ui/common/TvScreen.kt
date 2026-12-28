@@ -29,11 +29,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.movieq.tv.ui.theme.newYearThemeEnabled
+import ru.movieq.tv.ui.theme.newYearTrim
 import ru.movieq.tv.ui.theme.TvLayout
 import ru.movieq.tv.ui.theme.TvScreenColors
 
-internal fun Modifier.tvScreen() = fillMaxSize()
+@Composable
+internal fun Modifier.tvScreen(newYear: Boolean = newYearThemeEnabled()) = fillMaxSize()
     .background(TvScreenColors.screenBackdrop)
+    .newYearTrim(newYear)
     .padding(horizontal = TvLayout.screenHorizontal, vertical = TvLayout.screenVertical)
 
 @Composable

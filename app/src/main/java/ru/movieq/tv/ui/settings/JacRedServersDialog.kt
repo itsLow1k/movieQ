@@ -56,6 +56,7 @@ internal fun JacRedServersDialog(
     var focusedUrl by remember(current.jacRedUrl) { mutableStateOf(profiles.firstOrNull()?.url) }
     val focusedProfile = profiles.firstOrNull { it.url == focusedUrl } ?: profiles.firstOrNull()
     val panelFocus = remember { FocusRequester() }
+    var initialAddress by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf<JacRedServerProfile?>(null) }
     var pendingDelete by remember { mutableStateOf<JacRedServerProfile?>(null) }
@@ -170,8 +171,8 @@ internal fun JacRedServersDialog(
             }
             error?.let { Label(it, 14) }
             if (saving) Label("Сохраняем…", 14)
-            SourceManagerActions("Добавить сервер", addFocus,
-                onAdd = { if (!saving) { error = null; adding = true } },
+            SourceManagerActions("Добавить сервер", addFocus, ru.movieq.tv.data.settings.SourceSearchMode.JACRED,
+                onAdd = { if (!saving) { error = null; initialAddress = it; adding = true } },
                 onRetry = { if (!saving) { onRetryCurrent(); revision++ } }, onClose = { if (!saving) onDismiss() })
         if (!adding && confirmingDelete == null && !saving) {
             val target = if (restoreAdd) addFocus else deleteFocus[restoreDelete] ?: rowFocus[restoreUrl] ?: profiles.firstOrNull()?.let { rowFocus[it.url] } ?: addFocus
@@ -179,7 +180,7 @@ internal fun JacRedServersDialog(
         }
     }
     if (adding) {
-        ServerEditor(saved, error, saving, onDismiss = { if (!saving) {
+        ServerEditor(saved, initialAddress, error, saving, onDismiss = { if (!saving) {
             adding = false; error = null; restoreAdd = true; restoreDelete = null; focusRevision++
         } }) { profile ->
             val updated = JacRedServerProfile.upsert(saved, profile)
@@ -206,9 +207,9 @@ private fun ServerRow(profile: JacRedServerProfile, active: Boolean, status: Str
 }
 
 @Composable
-private fun ServerEditor(saved: List<JacRedServerProfile>, error: String?, saving: Boolean, onDismiss: () -> Unit,
+private fun ServerEditor(saved: List<JacRedServerProfile>, initialAddress: String, error: String?, saving: Boolean, onDismiss: () -> Unit,
     onSave: (JacRedServerProfile) -> Unit) {
-    val url = rememberTextFieldState()
+    val url = rememberTextFieldState(initialAddress)
     val key = rememberTextFieldState()
     var keyAddress by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }

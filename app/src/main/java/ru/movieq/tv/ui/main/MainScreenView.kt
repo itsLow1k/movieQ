@@ -1,8 +1,9 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.Metric
 import android.app.Activity
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import kotlinx.coroutines.flow.first
 import ru.movieq.tv.data.TorrentHistoryStore
 import android.content.Context
 import android.view.View
@@ -34,7 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,11 +73,13 @@ import ru.movieq.tv.data.source.hdrezka.HdRezkaProgress
 import ru.movieq.tv.data.source.hdrezka.SavedViewing
 import ru.movieq.tv.domain.model.TorrentItem
 import ru.movieq.tv.domain.model.TorrentSource
-import ru.movieq.tv.data.source.rutracker.RuTrackerTorrentClient
 import ru.movieq.tv.ui.common.SourceConnectionSpinner
 import ru.movieq.tv.ui.state.AuthUiState
 import ru.movieq.tv.ui.state.SearchUiState
 import ru.movieq.tv.ui.state.TorrServerUiState
+import ru.movieq.tv.ui.theme.newYearThemeEnabled
+import ru.movieq.tv.ui.theme.newYearTrim
+import ru.movieq.tv.ui.theme.santaHat
 import ru.movieq.tv.ui.theme.AppColors
 import ru.movieq.tv.ui.theme.TvLayout
 import ru.movieq.tv.ui.theme.TvScreenColors
@@ -129,6 +132,7 @@ class MainScreenView(
 
     private val focus = HomeFocus()
     private val posterLoader by lazy { PosterServices.get(activity).home }
+    private val preferences by lazy { ru.movieq.tv.data.AppPreferences(activity) }
     private val viewingProgress by lazy { HdRezkaProgress(activity) }
     private val sourcePreferences by lazy { SearchSourcePreferences(activity) }
     private val hdRezkaContent by lazy { sourcePreferences.observeHdRezkaContent() }
@@ -212,13 +216,13 @@ class MainScreenView(
 
     @Composable
     private fun MainScreenContent() {
-        val auth by authState.collectAsState()
-        val search by homeSearchState.collectAsState(initial = initialSearchState)
+        val auth by authState.collectAsStateWithLifecycle()
+        val search by homeSearchState.collectAsStateWithLifecycle(initialValue = initialSearchState)
         val blocked = search.mainContentFocusBlocked
         val searchReady = auth.ruTrackerReady && auth.ruTrackerSearchAvailable
         val searchTarget = primaryFocus(auth)
         val shelves = if (auth.hdRezkaMode) {
-            val settings by hdRezkaContent.collectAsState(sourcePreferences.hdRezkaContentSettings())
+            val settings by hdRezkaContent.collectAsStateWithLifecycle(remember { sourcePreferences.hdRezkaContentSettings() })
             hdRezkaShelves(settings)
         } else emptyList()
         var restorePanelFocus by remember(searchTarget) { mutableStateOf(searchPanelHasFocus) }
@@ -266,22 +270,14 @@ class MainScreenView(
         BoxWithConstraints(Modifier.fillMaxSize().background(TvScreenColors.background)) {
             // Search results and modal flows cover this view.
             if (!blocked) {
-                val server by torrServerState.collectAsState()
+                val server by torrServerState.collectAsStateWithLifecycle()
                 val feed by produceState<List<SavedViewing>>(emptyList(), search.results, playbackRevision) {
                     value = withContext(Dispatchers.IO) {
-                        val preferences = ru.movieq.tv.data.AppPreferences(activity)
-                        val mode = preferences.torrServerSettingsFlow.first().addMode
-                        val fileOnly = mode == ru.movieq.tv.data.settings.TorrServerAddMode.TORRENT_ONLY
-                        search.results.distinctBy(TorrentHistoryStore::libraryKey).mapNotNull { item ->
-                            if (item.source == TorrentSource.HD_REZKA) return@mapNotNull viewingProgress.unfinished(item)
-                            val resolvable = (item.source == TorrentSource.RU_TRACKER && RuTrackerTorrentClient.hasTorrentLink(item)) ||
-                                ru.movieq.tv.data.source.rutor.RutorTorrentFileSource.hasFileLink(item)
-                            val magnet = !fileOnly && runCatching { RuTrackerTorrentClient.normalizeMagnet(item.magnetUrl) }.isSuccess
-                            if (!resolvable && !magnet) {
-                                val local = try { preferences.getSavedTorrentAsync(item) } catch (_: java.io.IOException) { null }
-                                if (local == null || (fileOnly && local !is ru.movieq.tv.data.SavedTorrent.Torrent)) return@mapNotNull null
-                            }
-                            SavedViewing(item, 0, 0)
+                        if (search.results.isEmpty()) return@withContext emptyList()
+                        val fileOnly = search.results.any { it.source != TorrentSource.HD_REZKA } &&
+                            preferences.getTorrServerSettingsAsync().addMode == ru.movieq.tv.data.settings.TorrServerAddMode.TORRENT_ONLY
+                        continueWatchingFeed(search.results, fileOnly, { viewingProgress.unfinished(it) }) {
+                            preferences.playableSavedItems(it, fileOnly)
                         }
                     }
                 }
@@ -307,6 +303,8 @@ class MainScreenView(
                 val afterHistory = shelves.firstNotNullOfOrNull { it.focusTarget } ?: recentTarget
                 val shortScreen = maxHeight < 400.dp
                 HomeBackdrop(Modifier.fillMaxWidth().height(if (emptyHome) maxHeight else maxHeight * .66f))
+                val newYear = newYearThemeEnabled()
+                Box(Modifier.fillMaxSize().newYearTrim(newYear))
                 val homeGap = when {
                     shortScreen -> 8.dp
                     denseHome -> 12.dp
@@ -336,7 +334,7 @@ class MainScreenView(
                         featured != null -> focus.continueWatchingFocusRequester
                         else -> headerReturn ?: searchEntry
                     }
-                    Header(compact, narrowHeader, headerDown, search.canResumeResults)
+                    Header(compact, narrowHeader, headerDown, search.canResumeResults, newYear)
                     Spacer(Modifier.height(headerGap))
                     HomeScrollColumn(
                         Modifier.weight(1f).fillMaxWidth(),
@@ -392,7 +390,7 @@ class MainScreenView(
                                 }
                                 homeSearch.HistoryPreview(search, searchReady, compact, denseHome, fromHistory)
                                 if (shelves.isNotEmpty()) {
-                                    val artwork by posterLoader.settings.collectAsState()
+                                    val artwork by posterLoader.settings.collectAsStateWithLifecycle()
                                     shelves.forEachIndexed { index, shelf ->
                                         key(shelf) {
                                             HdRezkaShelfRow(shelf, artwork.isEnabled,
@@ -427,7 +425,7 @@ class MainScreenView(
 
     @Composable
     private fun LibraryDialog() {
-        val search by searchState.collectAsState()
+        val search by searchState.collectAsStateWithLifecycle()
         TorrentLibraryDialog(search.library, search.libraryFolders, search.libraryLoading, libraryNavigation,
             changed = callback::onLibraryRequested,
             onOpen = { libraryVisible = false; restoreLibrary = true; callback.onTorrentSelected(it) },
@@ -436,13 +434,13 @@ class MainScreenView(
     }
 
     @Composable
-    private fun Header(compact: Boolean, narrow: Boolean, downTarget: FocusRequester, canResumeResults: Boolean) {
+    private fun Header(compact: Boolean, narrow: Boolean, downTarget: FocusRequester, canResumeResults: Boolean, newYear: Boolean) {
         Row(Modifier.fillMaxWidth().focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).height(48.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!narrow || !canResumeResults) {
-                    Image(painterResource(R.drawable.movieq_mark), contentDescription = null, Modifier.size(42.dp))
+                    Image(painterResource(R.drawable.movieq_mark), contentDescription = null, Modifier.size(42.dp).santaHat(newYear))
                     if (!canResumeResults) HomeLabel(stringResource(R.string.app_name), if (narrow) 16 else 24,
                         TvScreenColors.text, Modifier.testTag("home-app-name"), weight = FontWeight.Bold, maxLines = 1)
                 }
@@ -470,6 +468,7 @@ class MainScreenView(
                 onUserInteraction()
                 hideKeyboard()
                 libraryVisible = true
+                Metrics.hit(Metric.LIBRARY)
                 callback.onLibraryRequested()
             }
             HomeButton("Настройки", Modifier.height(48.dp)

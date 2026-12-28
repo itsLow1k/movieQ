@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.search
 
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.FailureKind
 import android.app.Activity
 import android.os.SystemClock
 import android.util.Log
@@ -85,7 +88,10 @@ internal class RuTrackerWebSearch(
         }
         override fun onParseVisibleRequested(view: WebView?, query: String?) = parseVisibleSearchWebView(view, query)
         override fun onClosed(cancelled: Boolean) = onChallengeClosed(cancelled)
-        override fun onError(query: String?, error: String?) = finishWithError(query, error ?: "Ошибка загрузки RuTracker")
+        override fun onError(query: String?, error: String?) {
+            Metrics.failure(FailureAt.WEB, reason = FailureKind.IO)
+            finishWithError(query, error ?: "Ошибка загрузки RuTracker")
+        }
     })
 
     fun isChallengeShowing(): Boolean = challengeController.isShowing()
@@ -108,7 +114,8 @@ internal class RuTrackerWebSearch(
         }
         scheduleInitialSearchTimeout()
         challengeController.startHiddenSearch(query, userAgent, sortMode)
-        startInitialPageProbes(query)
+        if (challengeController.getWebView() != null) startInitialPageProbes(query)
+        else searchTimeoutJob?.cancel()
     }
 
     // Ignore calls to a WebView that has already been replaced or closed.
@@ -123,6 +130,7 @@ internal class RuTrackerWebSearch(
         } catch (e: Exception) {
             initialProbeGuard.invalidate()
             visibleProbeGuard.invalidate()
+            Metrics.failure(FailureAt.WEB, e)
             AppErrorLogger.log("RuTrackerWebSearch", "evaluateJavascript failed", e)
         }
     }
@@ -276,6 +284,7 @@ internal class RuTrackerWebSearch(
         searchTimeoutJob = scope.launch {
             delay(INITIAL_SEARCH_TIMEOUT_MS)
             if (!isSearchInProgress()) return@launch
+            Metrics.failure(FailureAt.WEB, reason = FailureKind.TIMEOUT)
             showSearchChallengeWebView("За 30 секунд не удалось получить результаты. Проверьте страницу сайта.")
         }
     }
@@ -285,6 +294,7 @@ internal class RuTrackerWebSearch(
         searchTimeoutJob = scope.launch {
             delay(PAGINATION_PAGE_TIMEOUT_MS)
             if (!isSearchInProgress()) return@launch
+            Metrics.failure(FailureAt.PAGES, reason = FailureKind.TIMEOUT)
             finishWithError(query, "Время ожидания истекло.")
         }
     }
@@ -389,7 +399,10 @@ internal class RuTrackerWebSearch(
             }
 
             override fun onPageFailure() {
-                if (isSearchInProgress()) finishWithError(query, "Не удалось загрузить страницу выдачи.")
+                if (isSearchInProgress()) {
+                    Metrics.failure(FailureAt.PAGES, reason = FailureKind.IO)
+                    finishWithError(query, "Не удалось загрузить страницу выдачи.")
+                }
             }
 
             override fun onComplete() {

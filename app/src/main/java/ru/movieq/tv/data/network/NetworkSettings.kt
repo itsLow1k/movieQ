@@ -6,18 +6,35 @@ import okhttp3.Credentials
 internal data class NetworkSettings(
     val proxyEnabled: Boolean = false,
     val proxyAddress: String = "",
-    val proxyCredentials: ProxyCredentials? = null
+    val proxyCredentials: ProxyCredentials? = null,
+    val credentialsUnavailable: Boolean = false
 ) {
+    val blocked: Boolean get() = proxyEnabled && credentialsUnavailable
     val proxy: NetworkEndpoint? get() = if (proxyEnabled) parseProxy(proxyAddress) else null
-    val proxyRoute: ProxyRoute? get() = proxy?.let { ProxyRoute(it, proxyCredentials) }
+    val proxyRoute: ProxyRoute? get() = if (blocked) null else proxy?.let { ProxyRoute(it, proxyCredentials) }
 
     fun withProxyAddress(endpoint: NetworkEndpoint, enableOnSave: Boolean): NetworkSettings = copy(
         proxyEnabled = enableOnSave || proxyEnabled,
         proxyAddress = endpoint.authority,
-        proxyCredentials = proxyCredentials.takeIf { endpoint == parseProxy(proxyAddress) }
+        proxyCredentials = proxyCredentials.takeIf { endpoint == parseProxy(proxyAddress) },
+        credentialsUnavailable = credentialsUnavailable && endpoint == parseProxy(proxyAddress)
     )
 
     companion object {
+        const val CREDENTIALS_ERROR = "Не удалось прочитать авторизацию прокси. Введите её заново или отключите прокси."
+
+        fun restore(enabled: Boolean, address: String, stored: String?, decrypt: (String) -> String): NetworkSettings {
+            val settings = NetworkSettings(enabled && parseProxy(address) != null, address)
+            if (stored == null) return settings
+            return try {
+                val decoded = decrypt(stored)
+                require(':' in decoded)
+                settings.copy(proxyCredentials = ProxyCredentials(decoded.substringBefore(':'), decoded.substringAfter(':')))
+            } catch (_: Exception) {
+                settings.copy(credentialsUnavailable = true)
+            }
+        }
+
         fun parseProxy(value: String): NetworkEndpoint? =
             NetworkEndpoint.parse(value.trim().removePrefix("http://"))
     }

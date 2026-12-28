@@ -22,7 +22,11 @@ internal class TermsActivity : Activity() {
         super.onCreate(savedInstanceState)
         try {
             val documents = readDocuments()
-            showTerms(documents, accepted(documents))
+            if (version(documents).toHexString() != BuildConfig.LEGAL_DOCUMENTS_SHA256) {
+                fail()
+                return
+            }
+            showTerms(documents, accepted())
         } catch (_: IOException) {
             fail()
         }
@@ -40,7 +44,7 @@ internal class TermsActivity : Activity() {
                     throw error
                 }
             }
-            if (accepted(documents)) {
+            if (accepted()) {
                 startActivity(Intent(this, MainActivity::class.java))
                 finish()
             } else fail()
@@ -97,7 +101,7 @@ internal class TermsActivity : Activity() {
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(label("movieQ", 25f, accent, true))
-            addView(label("Лицензия и правила использования", 23f, Color.WHITE, true).apply {
+            addView(label("Условия использования и данные", 23f, Color.WHITE, true).apply {
                 setPadding(dp(24), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(label(documents.lineSequence().first().substringAfterLast("•").trim(), 15f, muted))
@@ -107,11 +111,27 @@ internal class TermsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(28), dp(12), dp(32), dp(24))
         }
+        article.addView(label("Перед началом работы", 20f, accent, true))
+        article.addView(label(
+            "movieQ бесплатен для личного использования. Лицензия на приложение не даёт прав на фильмы и другие материалы. " +
+                "При просмотре через BitTorrent возможна автоматическая раздача файлов.",
+            16f, Color.WHITE
+        ).apply { setPadding(0, dp(7), 0, 0) })
+        article.addView(label(
+            "После принятия условий movieQ автоматически отправляет статистику использования и сбоев. " +
+                "В отчётах нет имени, контактных данных, истории просмотров и идентификатора устройства. " +
+                "При подключении сервер видит IP-адрес.",
+            16f, Color.WHITE
+        ).apply { setPadding(0, dp(8), 0, dp(6)) })
         val heading = Regex("""[0-9]+[.] .+""")
         for (line in documents.lineSequence().drop(1).map { it.trim() }.filter { it.isNotEmpty() }) {
+            val document = line.startsWith("# ")
             val section = heading.matches(line) || line.startsWith("#")
-            val paragraph = label(line.trimStart('#', ' '), if (section) 20f else 16f,
-                if (section) accent else Color.WHITE, section)
+            val paragraph = label(line.trimStart('#', ' '), when {
+                document -> 24f
+                section -> 20f
+                else -> 16f
+            }, if (section) accent else Color.WHITE, section)
             paragraph.setPadding(0, dp(if (section) 16 else 7), 0, 0)
             paragraph.setLineSpacing(dp(3).toFloat(), 1f)
             article.addView(paragraph)
@@ -138,7 +158,7 @@ internal class TermsActivity : Activity() {
                 addView(action("Закрыть", true) { finish() })
             } else {
                 addView(action("Отказаться и выйти", false) { finishAndRemoveTask() })
-                addView(action("Принимаю все условия", true) { accept(documents) },
+                addView(action("Принимаю условия", true) { accept(documents) },
                     LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(20) })
             }
         }
@@ -164,12 +184,15 @@ internal class TermsActivity : Activity() {
         private fun version(documents: String) =
             MessageDigest.getInstance("SHA-256").digest(documents.toByteArray())
 
-        private fun Activity.accepted(documents: String): Boolean =
-            marker().isFile && marker().readBytes().contentEquals(version(documents))
+        private fun Activity.accepted(): Boolean {
+            val file = marker()
+            return file.isFile && file.length() == 32L &&
+                file.readBytes().toHexString() == BuildConfig.LEGAL_DOCUMENTS_SHA256
+        }
 
         fun requireAcceptance(activity: Activity): Boolean = with(activity) {
             try {
-                if (accepted(readDocuments())) return true
+                if (accepted()) return true
             } catch (_: IOException) {
                 // The terms screen handles missing documents and storage errors.
             }

@@ -3,9 +3,20 @@ package ru.movieq.tv
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import ru.movieq.tv.data.settings.JacRedServerProfile
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -25,6 +36,141 @@ import java.io.File
 import java.util.UUID
 
 class SourceDefaultsPersistenceTest {
+    @Test fun concurrentMigrationSurvivesReopeningTheDataStoreFile() = isolated { context, _ ->
+        val file = File(context.filesDir, "migration.preferences_pb")
+        suspend fun open(block: suspend (DataStore<Preferences>) -> Unit) {
+            val job = SupervisorJob()
+            try {
+                block(PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO)) { file })
+            } finally {
+                job.cancelAndJoin()
+            }
+        }
+
+        val fields = mapOf(
+            "rutracker_login:rutracker.net" to "fixture-disk-login",
+            "rutracker_password:rutracker.net" to "fixture-disk-password",
+            "rutracker_cookies:rutracker.net" to "bb_session=fixture-disk-cookie",
+            "rutracker_password" to "fixture-disk-legacy"
+        )
+        val unrelated = stringPreferencesKey("other-setting")
+        open { store ->
+            store.edit { prefs ->
+                fields.forEach { (name, value) -> prefs[stringPreferencesKey(name)] = value }
+                prefs[unrelated] = "preserve"
+            }
+        }
+        assertTrue(file.readBytes().decodeToString().contains("fixture-disk-"))
+        open { store ->
+            coroutineScope {
+                val login = async(Dispatchers.IO) { AppPreferences(context, store).getRuTrackerLoginAsync() }
+                val cookies = async(Dispatchers.IO) { AppPreferences(context, store).getSavedCookiesAsync() }
+                assertEquals("fixture-disk-login", login.await())
+                assertEquals("bb_session=fixture-disk-cookie", cookies.await())
+            }
+        }
+        assertFalse(file.readBytes().decodeToString().contains("fixture-disk-"))
+        open { store ->
+            val saved = store.data.first()
+            assertEquals("preserve", saved[unrelated])
+            fields.keys.forEach { name ->
+                assertNull(saved[stringPreferencesKey(name)])
+                assertFalse(saved[stringPreferencesKey("secure.v1.$name")].isNullOrEmpty())
+            }
+            val prefs = AppPreferences(context, store)
+            assertEquals("fixture-disk-password", prefs.getRuTrackerPasswordAsync())
+            prefs.saveRuTrackerSite(RuTrackerSite.LEGACY)
+            assertEquals("fixture-disk-legacy", AppPreferences(context, store).getRuTrackerPasswordAsync())
+        }
+    }
+
+    @Test fun missingKeyDoesNotGenerateAReplacementDuringRead() {
+        val alias = "movieq.test.missing." + UUID.randomUUID()
+        val cipher = CredentialCipher(alias)
+        val data = android.util.Base64.encodeToString(ByteArray(32), android.util.Base64.NO_WRAP)
+        assertTrue(runCatching { cipher.decrypt(data) }.isFailure)
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        assertFalse(store.containsAlias(alias))
+    }
+
+    @Test fun legacyCredentialsMigrateAcrossDomainsAndCannotBeSwapped() = isolated { context, store ->
+        val prefs = AppPreferences(context, store)
+        val password = stringPreferencesKey("rutracker_password:rutracker.net")
+        val login = stringPreferencesKey("rutracker_login:rutracker.net")
+        val cookie = stringPreferencesKey("rutracker_cookies")
+        store.edit {
+            it[password] = "test-pass"
+            it[login] = "test-user"
+            it[cookie] = "bb_session=test-cookie"
+        }
+        assertEquals("test-pass", prefs.getRuTrackerPasswordAsync())
+        assertEquals("test-user", prefs.getRuTrackerLoginAsync())
+        val migrated = store.data.value
+        for (old in listOf(password, login, cookie)) assertNull(migrated[old])
+        assertTrue(migrated.asMap().values.none { it.toString().contains("test-") })
+        prefs.saveRuTrackerSite(RuTrackerSite.LEGACY)
+        assertEquals("bb_session=test-cookie", AppPreferences(context, store).getSavedCookiesAsync())
+        val secured = stringPreferencesKey("secure.v1.${password.name}")
+        store.edit { it[secured] = checkNotNull(it[stringPreferencesKey("secure.v1.${login.name}")]) }
+        val damaged = store.data.value
+        assertTrue(runCatching { prefs.getRuTrackerPasswordAsync() }.isFailure)
+        assertEquals(damaged, store.data.value)
+        prefs.updateRuTrackerCredentialsAsync(null, "new-pass")
+        assertEquals("new-pass", prefs.getRuTrackerPasswordAsync())
+        assertEquals("test-user", prefs.getRuTrackerLoginAsync())
+    }
+
+    @Test fun conflictingRuTrackerValuesCancelTheEntireMigration() = isolated { context, store ->
+        val prefs = AppPreferences(context, store)
+        store.edit {
+            it[stringPreferencesKey("rutracker_login")] = "keep"
+            it[stringPreferencesKey("rutracker_password")] = "original"
+            it[stringPreferencesKey("secure.v1.rutracker_password")] = "broken"
+        }
+        val previous = store.data.value
+        assertTrue(runCatching { prefs.getSavedCookiesAsync() }.isFailure)
+        assertEquals(previous, store.data.value)
+    }
+
+    @Test fun legacyJacRedKeysMigrateTogetherAndStayBoundToTheSelectedUrl() = isolated { context, store ->
+        val raw = context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE)
+        val first = JacRedServerProfile("https://example.test/a", "first-secret")
+        val second = JacRedServerProfile("https://example.test/b", "second-secret")
+        val profiles = listOf(first, second)
+        check(raw.edit().putString("jacred_url", first.url).putString("jacred_api_key", first.apiKey)
+            .putString("jacred_servers", JacRedServerProfile.encode(profiles)).commit())
+        val prefs = AppPreferences(context, store)
+        prefs.migrateJacRed()
+        assertFalse(raw.contains("jacred_api_key"))
+        assertFalse(raw.contains("jacred_servers"))
+        assertFalse(raw.all.values.any { it.toString().contains("-secret") })
+        assertEquals(profiles, AppPreferences(context, store).getJacRedServers())
+        assertEquals(first.apiKey, prefs.ruTrackerInteraction.jacRedApiKey)
+        check(raw.edit().putString("jacred_url", second.url).commit())
+        val before = raw.all
+        assertTrue(runCatching { prefs.ruTrackerInteraction }.isFailure)
+        assertTrue(runCatching { prefs.saveJacRedServers(emptyList()) }.isFailure)
+        assertEquals(before, raw.all)
+        check(raw.edit().putString("jacred_url", first.url).commit())
+        prefs.resetUnreadableJacRed()
+        assertEquals(profiles, prefs.getJacRedServers())
+        check(raw.edit().putString("jacred_profiles_v1", "broken").commit())
+        prefs.resetUnreadableJacRed()
+        assertEquals("", prefs.jacRedUrl)
+        assertTrue(prefs.getJacRedServers().isEmpty())
+    }
+
+    @Test fun invalidLegacyListIsNeverReplacedWithAnEmptyList() = isolated { context, store ->
+        val raw = context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE)
+        check(raw.edit().putString("jacred_api_key", "keep").putString("jacred_servers", "[null]").commit())
+        val before = raw.all
+        val prefs = AppPreferences(context, store)
+        assertTrue(runCatching { prefs.migrateJacRed() }.isFailure)
+        assertFalse(prefs.canResetJacRed())
+        assertTrue(runCatching { prefs.resetUnreadableJacRed() }.isFailure)
+        assertEquals(before, raw.all)
+    }
+
     @Test fun webViewTunnelFollowsTheConfiguredMirrorAndPort() = isolated { context, _ ->
         val preferences = SearchSourcePreferences(context)
         fun allowed(host: String, port: Int = 443) =

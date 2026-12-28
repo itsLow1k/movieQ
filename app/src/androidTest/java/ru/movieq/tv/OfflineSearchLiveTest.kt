@@ -3,6 +3,9 @@ package ru.movieq.tv
 import android.content.Intent
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.view.descendants
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -68,6 +71,27 @@ class OfflineSearchLiveTest {
         fail(message)
     }
 
+    // A renderer can be shared by multiple WebViews. Run on a disposable emulator only.
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    @Test fun rendererLossClosesChallengeAndReleasesSearch() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("rendererLoss") == "true")
+        instrumentation.runOnMainSync {
+            val renderer = checkNotNull(activity.localView.webViewRenderProcess)
+            assertTrue(renderer.terminate())
+        }
+        awaitUi("Search still running after renderer loss") {
+            !activity.search.isChallengeShowing() && !activity.model.searchState.value.inProgress
+        }
+        instrumentation.runOnMainSync {
+            assertNull(activity.search.getChallengeWebView())
+            assertNull(activity.localView.parent)
+            assertTrue(activity.search.isResultsShowing())
+        }
+        press(KeyEvent.KEYCODE_BACK)
+        awaitUi("Back did not close the error screen") { !activity.search.isResultsShowing() }
+        instrumentation.runOnMainSync { assertFalse(activity.isFinishing || activity.isDestroyed) }
+    }
+
     @androidx.test.filters.SdkSuppress(minSdkVersion = 26)
     @Test fun challengeHeaderOpensOnlyForCurrentMainFrame() {
         val searchUrl = activity.localSearchUrl
@@ -116,7 +140,15 @@ class OfflineSearchLiveTest {
         instrumentation.runOnMainSync {
             activity.loadLocalPage("<div id='challenge-stage'></div>", hidden = true)
         }
-        awaitUi("No prompt for Cloudflare") { activity.search.isChallengeShowing() }
+        awaitUi("No prompt for Cloudflare") { activity.search.getChallengeDoneButton()?.hasFocus() == true }
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        awaitUi("Cloudflare controls still cover the page") {
+            activity.localView.hasFocus() && activity.search.getChallengeDoneButton()?.isShown == false
+        }
+        press(KeyEvent.KEYCODE_BACK)
+        awaitUi("Back did not restore Cloudflare controls") {
+            activity.search.getChallengeDoneButton()?.hasFocus() == true
+        }
         instrumentation.runOnMainSync {
             assertFalse(activity.model.searchState.value.inProgress)
             assertTrue(activity.model.searchState.value.status.orEmpty().contains("Cloudflare"))
@@ -223,14 +255,27 @@ class OfflineSearchLiveTest {
     @Test fun backReturnsToDoneAndUpReturnsToSameWebView() {
         instrumentation.runOnMainSync { activity.localView.requestFocus() }
         press(KeyEvent.KEYCODE_BACK)
+        awaitUi("Back did not return to the panel") { activity.search.getChallengeDoneButton()?.hasFocus() == true }
         instrumentation.runOnMainSync {
+            assertFalse(activity.isFinishing || activity.isDestroyed)
             assertTrue(activity.search.isChallengeShowing())
             assertTrue(activity.search.getChallengeDoneButton()!!.hasFocus())
             assertSame(activity.localView, activity.search.getChallengeWebView())
         }
         press(KeyEvent.KEYCODE_DPAD_UP)
-        instrumentation.runOnMainSync { assertTrue(activity.localView.hasFocus()) }
+        awaitUi("Up did not focus the original WebView") { activity.localView.hasFocus() }
+        lateinit var hint: TextView
+        instrumentation.runOnMainSync {
+            assertFalse(activity.search.getChallengeDoneButton()!!.isShown)
+            assertFalse(activity.search.getChallengeCloseButton()!!.isShown)
+            hint = (activity.localView.parent as ViewGroup).descendants.filterIsInstance<TextView>()
+                .single { it.text.toString() == "Нажмите Назад, чтобы вернуть кнопки" }
+            assertTrue(hint.isShown)
+        }
         press(KeyEvent.KEYCODE_BACK)
+        awaitUi("Back did not restore the buttons") {
+            !hint.isShown && activity.search.getChallengeDoneButton()?.hasFocus() == true
+        }
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         instrumentation.runOnMainSync { assertTrue(activity.search.getChallengeCloseButton()!!.hasFocus()) }
         press(KeyEvent.KEYCODE_DPAD_CENTER)

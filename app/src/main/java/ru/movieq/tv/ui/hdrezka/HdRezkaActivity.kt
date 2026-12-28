@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.hdrezka
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -33,7 +35,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.ensureActive
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -155,7 +157,6 @@ internal class HdRezkaActivity : ComponentActivity() {
     internal var playback by mutableStateOf<HdRezkaPlayback?>(null)
         private set
     private var selectionJob: Job? = null
-    private var playbackLaunchJob: Job? = null
     private val library by lazy { AppPreferences(this) }
     private val progress by lazy { HdRezkaProgress(this) }
     private val sourcePreferences by lazy { SearchSourcePreferences(this) }
@@ -185,7 +186,7 @@ internal class HdRezkaActivity : ComponentActivity() {
         }
         val results = Menu(heading)
         posterGridScroll = LazyGridState(cached?.firstVisibleIndex ?: 0, cached?.scrollOffset ?: 0)
-        posterLoader = cached?.posters ?: HdRezkaPosterLoader()
+        posterLoader = cached?.posters ?: PosterServices.get(this).hdRezkaLoader
         if (cached != null) {
             catalogueOrigin = SearchSourcePreferences(this).hdRezkaOrigin
             cached.client?.let { client = it }
@@ -276,6 +277,7 @@ internal class HdRezkaActivity : ComponentActivity() {
             else listOf(active) + (preferences.hdRezkaOrigins - active)
         val origins = mirrors.mapNotNull(HdRezkaSite::origin)
         lifecycleScope.launch {
+            val started = Metrics.search(ru.movieq.tv.data.settings.SourceSearchMode.HD_REZKA)
             results.status = "Ищем фильмы и сериалы…"
             try {
                 var quickSearchStatus: String? = null
@@ -288,6 +290,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                     }
                     titles.addAll(batch.titles)
                 }
+                Metrics.finishSearch(started, false)
                 results.status = when {
                     titles.isEmpty() -> "Фильмы и сериалы не найдены"
                     else -> quickSearchStatus
@@ -299,6 +302,8 @@ internal class HdRezkaActivity : ComponentActivity() {
                 finish()
                 return@launch
             } catch (error: Exception) {
+                Metrics.failure(FailureAt.REZKA, error)
+                Metrics.finishSearch(started, true)
                 results.status = error.message ?: "Не удалось выполнить поиск"
                 retrySearch = titles.isEmpty()
             }
@@ -307,7 +312,6 @@ internal class HdRezkaActivity : ComponentActivity() {
     }
 
     private fun goBack() {
-        playbackLaunchJob?.cancel()
         when {
             playback != null -> playback = null
             menus.size > 1 -> {
@@ -374,6 +378,8 @@ internal class HdRezkaActivity : ComponentActivity() {
                 }
                 if (catalogue.incomplete) setup.notice = "Часть списков серий HDRezka пока недоступна"
             } catch (error: IOException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                Metrics.failure(FailureAt.TITLE, error)
                 setup.notice = error.message
             } finally {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -412,6 +418,7 @@ internal class HdRezkaActivity : ComponentActivity() {
             setup.quality = stream.quality
         } catch (error: IOException) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (error !is HdRezkaPremiumRequiredException) Metrics.failure(FailureAt.STREAM, error)
             setup.notice = error.message ?: "Не удалось загрузить параметры просмотра"
         }
         setup.loading = false
@@ -440,13 +447,10 @@ internal class HdRezkaActivity : ComponentActivity() {
 
     private fun play(setup: PlaybackSetup, continueWatching: Boolean = false) {
         val quality = setup.quality ?: return
-        if (setup.loading || playbackLaunchJob?.isActive == true) return
+        if (setup.loading || playback != null) return
         val stream = HdRezkaStream(setup.translation, setup.qualities, quality)
-        val playback = preparePlayback(setup, setup.options ?: return, stream)
+        playback = preparePlayback(setup, setup.options ?: return, stream)
             .copy(continueWatching = continueWatching)
-        playbackLaunchJob = lifecycleScope.launch {
-            this@HdRezkaActivity.playback = playback
-        }
     }
 
     private fun preparePlayback(
@@ -501,7 +505,7 @@ internal class HdRezkaActivity : ComponentActivity() {
         val title = setup?.details?.title ?: checkNotNull(menu.title)
         val details = remember(title) { TitleDetails.from(title.libraryItem()) }
         RememberTitleMetadata(details) {}
-        val artwork by PosterServices.get(this).settings.collectAsState()
+        val artwork by PosterServices.get(this).settings.collectAsStateWithLifecycle()
         val detailsReady = setup != null
         val poster by key(title.url, artwork.isEnabled) {
             produceState<Bitmap?>(null, title, detailsReady) {
@@ -548,7 +552,7 @@ internal class HdRezkaActivity : ComponentActivity() {
         val saved = if (setup != null && (!isSeries || selected != null)) {
             progress.position(TorrentHistoryStore.itemKey(title.libraryItem(selected)))
         } else 0L
-        val settings by hdRezkaContent.collectAsState(sourcePreferences.hdRezkaContentSettings())
+        val settings by hdRezkaContent.collectAsStateWithLifecycle(remember { sourcePreferences.hdRezkaContentSettings() })
         val hasComments = HdRezkaFeature.COMMENTS in settings.enabled
         val comments = remember { FocusRequester() }
         val detailsFocus = remember { FocusRequester() }
@@ -826,6 +830,7 @@ internal class HdRezkaActivity : ComponentActivity() {
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
+        Metrics.failure(FailureAt.LIBRARY, error)
         AppErrorLogger.log("HdRezkaActivity", message, error)
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         null
@@ -853,6 +858,7 @@ internal class HdRezkaActivity : ComponentActivity() {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Metrics.failure(FailureAt.TITLE, error)
                 menu.failed = true
                 menu.setup?.loading = false
                 menu.setup?.notice = error.message ?: "Не удалось загрузить данные"
@@ -863,7 +869,7 @@ internal class HdRezkaActivity : ComponentActivity() {
 
     @Composable
     private fun SearchContent(menu: Menu) {
-        val artwork by PosterServices.get(this).settings.collectAsState()
+        val artwork by PosterServices.get(this).settings.collectAsStateWithLifecycle()
         val back = remember { FocusRequester() }
         val target = remember { FocusRequester() }
         val hasOptions = titles.isNotEmpty()

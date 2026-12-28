@@ -84,13 +84,55 @@ class SettingsRowVisibilityTest {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         about.assertIsDisplayed().assertIsFocused().assertHasClickAction()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
+        val theme = compose.onNodeWithText("Новогодняя тема")
+        theme.assertIsDisplayed().assertIsFocused().assertIsToggleable()
+        val originalState = theme.fetchSemanticsNode().config[SemanticsProperties.ToggleableState]
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntil(5000) { theme.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] != originalState }
+        theme.assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntil(5000) { theme.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] == originalState }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         logs.assertIsDisplayed().assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Статистика использования").assertDoesNotExist()
         logs.assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        theme.assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
         about.assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
         update.assertIsFocused()
+    }
+
+    @Test fun publishedServersOpenInEditorOnlyAfterSelection() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("liveDirectory") == "true")
+        val directory = ru.movieq.tv.data.settings.SourceDirectory
+        val source = ru.movieq.tv.data.settings.SourceSearchMode.HTML
+        compose.waitUntil(12000) { directory.suggestions.value[source].orEmpty().isNotEmpty() }
+        val url = directory.suggestions.value.getValue(source).first()
+        openSettings()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithText("Список movieQ").assertIsDisplayed().performClick()
+        compose.onNodeWithText(url).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_CENTER)
+        compose.onNodeWithTag("domain-address").assertTextContains(url)
+        compose.onNodeWithText("Сохранить и выбрать").assertIsDisplayed()
+        val snapshot = directory.suggestions.value
+        val prefs = compose.activity.getSharedPreferences("source_directory", 0)
+        val cache = requireNotNull(prefs.getString("json", null))
+        val signature = requireNotNull(prefs.getString("signature", null))
+        val revision = prefs.getLong("revision", -1)
+        val security = ru.movieq.tv.data.network.VpsSecurity
+        security.checkList(cache, revision, signature)
+        org.junit.Assert.assertTrue(runCatching { security.checkList(cache + " ", revision, signature) }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { security.checkList(cache, revision + 1, signature) }.isFailure)
+        val offline = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("offline") }.build()
+        directory.sync(compose.activity) { offline }
+        assertEquals(snapshot, directory.suggestions.value)
+        assertEquals(cache, prefs.getString("json", null))
+        compose.onNodeWithTag("domain-address").assertTextContains(url)
     }
 
     @Test fun siteLoginFollowsDomainAndTheCheckIsInTheDomainList() {

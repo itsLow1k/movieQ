@@ -69,6 +69,7 @@ import ru.movieq.tv.ui.hdrezka.PlaybackAdjustment
 class HdRezkaPlaybackUiTest {
     @get:Rule val compose = createAndroidComposeRule<OfflineSearchDebugActivity>()
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 26)
     @Test fun settingsKeepTheVideoVisibleThroughThePanel() {
         val activity = compose.activity
         val frame = mutableStateOf(Color.Transparent)

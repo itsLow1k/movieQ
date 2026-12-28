@@ -23,6 +23,40 @@ import ru.movieq.tv.debug.OfflineSearchDebugActivity
 class NetworkRoutingTest {
     @get:Rule val activityRule = ActivityScenarioRule(OfflineSearchDebugActivity::class.java)
 
+    @Test fun unreadableProxyCredentialsBlockBothClientsUntilExplicitRecovery() {
+        val base = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val id = java.util.UUID.randomUUID().toString()
+        val context = object : android.content.ContextWrapper(base) {
+            override fun getApplicationContext() = this
+            override fun getSharedPreferences(name: String, mode: Int) = base.getSharedPreferences("$name-$id", mode)
+        }
+        val preferences = context.getSharedPreferences("external_network", 0)
+        check(preferences.edit().putString("proxy_address", "127.0.0.1:1").putBoolean("proxy_enabled", true)
+            .putString("proxy_credentials", "broken").commit())
+        val factory = ExternalNetwork.calls { }
+        try {
+            ExternalNetwork.initialize(context)
+            val blocked = ExternalNetwork.settings.value
+            assertTrue(blocked.blocked)
+            val request = Request.Builder().url("https://127.0.0.1:1/").build()
+            val api = runCatching { factory.newCall(request).execute().close() }.exceptionOrNull()
+            val web = runCatching { runBlocking { ExternalNetwork.awaitWebViewProxy() } }.exceptionOrNull()
+            assertEquals(ru.movieq.tv.data.network.NetworkSettings.CREDENTIALS_ERROR, api?.message)
+            assertEquals(api?.message, web?.message)
+            runBlocking { ExternalNetwork.save(context, blocked.copy(proxyEnabled = false)).await() }
+            assertEquals("broken", preferences.getString("proxy_credentials", null))
+            val disabled = ExternalNetwork.settings.value
+            runBlocking {
+                ExternalNetwork.awaitWebViewProxy()
+                ExternalNetwork.save(context, disabled.copy(credentialsUnavailable = false)).await()
+            }
+            assertFalse(preferences.contains("proxy_credentials"))
+        } finally {
+            ExternalNetwork.initialize(base)
+            preferences.edit().clear().commit()
+        }
+    }
+
     @Test fun changingTheProxyRoutesExistingApiClientsAndWebView() {
         val previous = ExternalNetwork.settings.value
         val requests = LinkedBlockingQueue<List<String>>()

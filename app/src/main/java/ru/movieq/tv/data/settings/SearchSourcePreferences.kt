@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import ru.movieq.tv.config.JacRedServers
 import ru.movieq.tv.config.RuTrackerSite
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSite
 import ru.movieq.tv.data.source.rutor.RutorSite
@@ -140,74 +139,19 @@ internal class SearchSourcePreferences(context: Context) {
         editor.apply()
     }
 
-    val ruTrackerInteraction: RuTrackerInteraction get() = RuTrackerInteraction(
-        selectedSource,
-        activeJacRedUrl(),
-        sitePreferences.getString("jacred_api_key", "").orEmpty()
-    )
-
-    fun saveApiServer(settings: RuTrackerInteraction) {
-        val editor = sitePreferences.edit()
-        when (settings.mode) {
-            SourceSearchMode.JACRED -> {
-                val profile = JacRedServerProfile(settings.jacRedUrl, settings.jacRedApiKey).normalized()
-                val servers = JacRedServerProfile.upsert(getJacRedServers(), profile)
-                editor.putString("jacred_url", profile.url).putString("jacred_api_key", profile.apiKey)
-                    .putString("jacred_servers", JacRedServerProfile.encode(servers))
-                    .putStringSet("jacred_hidden_servers", getHiddenJacRedServers() - profile.url)
-            }
-            SourceSearchMode.HTML, SourceSearchMode.HD_REZKA, SourceSearchMode.RUTOR ->
-                error("The selected source has no API server")
-        }
-        check(editor.commit()) { "Не удалось сохранить сервер" }
-    }
-
-    fun selectCheckedApiServer(previous: RuTrackerInteraction, profile: JacRedServerProfile): Boolean {
-        val current = ruTrackerInteraction
-        val editor = sitePreferences.edit()
-        when (previous.mode) {
-            SourceSearchMode.JACRED -> {
-                val saved = getJacRedServers()
-                if (previous.jacRedUrl != current.jacRedUrl || previous.jacRedApiKey != current.jacRedApiKey ||
-                    profile !in JacRedServerProfile.choices(saved, current, getHiddenJacRedServers())) return false
-                editor.putString("jacred_url", profile.url).putString("jacred_api_key", profile.apiKey)
-                    .putString("jacred_servers", JacRedServerProfile.encode(saved))
-            }
-            SourceSearchMode.HTML, SourceSearchMode.HD_REZKA, SourceSearchMode.RUTOR -> return false
-        }
-        editor.apply()
-        return true
-    }
-
-    private fun activeJacRedUrl(): String = sitePreferences.getString("jacred_url", JacRedServers.DEFAULT_URL).orEmpty()
-
-    fun getJacRedServers(): List<JacRedServerProfile> {
-        val active = runCatching { JacRedServerProfile(activeJacRedUrl(),
-            sitePreferences.getString("jacred_api_key", "").orEmpty()).normalized() }.getOrNull()
-        return (listOfNotNull(active) + JacRedServerProfile.decode(sitePreferences.getString("jacred_servers", "").orEmpty()))
-            .filter { it.needsSaving }.distinctBy { it.url }
-    }
-
-    fun saveJacRedServers(profiles: List<JacRedServerProfile>) {
-        check(sitePreferences.edit().putString("jacred_servers", JacRedServerProfile.encode(profiles)).commit()) {
-            "Не удалось сохранить серверы JacRed"
-        }
-    }
-
-    fun getHiddenJacRedServers(): Set<String> = sitePreferences.getStringSet("jacred_hidden_servers", emptySet()).orEmpty().toSet()
-
-    /** Deleting the active address clears its credentials without selecting another source. */
-    fun deleteJacRedServer(address: String): Boolean {
-        val url = requireNotNull(RuTrackerInteraction.normalizeApiUrl(address))
-        val profiles = getJacRedServers().filterNot { it.url == url }
-        val active = RuTrackerInteraction.normalizeApiUrl(activeJacRedUrl()) == url
-        val hidden = getHiddenJacRedServers() + if (url in JacRedServers.publicUrls) setOf(url) else emptySet()
-        val editor = sitePreferences.edit().putString("jacred_servers", JacRedServerProfile.encode(profiles))
-            .putStringSet("jacred_hidden_servers", hidden)
-        if (active) editor.putString("jacred_url", "").putString("jacred_api_key", "")
-        check(editor.commit()) { "Не удалось удалить сервер" }
-        return active
-    }
+    private val jacRed = JacRedProfileStore(sitePreferences)
+    val jacRedUrl get() = jacRed.url
+    val ruTrackerInteraction get() = jacRed.interaction(selectedSource)
+    fun canResetJacRed() = jacRed.canReset()
+    fun resetUnreadableJacRed() = jacRed.resetUnreadable()
+    fun migrateJacRed() = jacRed.migrate()
+    fun saveApiServer(settings: RuTrackerInteraction) = jacRed.save(settings)
+    fun selectCheckedApiServer(previous: RuTrackerInteraction, profile: JacRedServerProfile) =
+        jacRed.selectChecked(previous, profile)
+    fun getJacRedServers() = jacRed.servers()
+    fun saveJacRedServers(profiles: List<JacRedServerProfile>) = jacRed.saveServers(profiles)
+    fun getHiddenJacRedServers() = jacRed.hidden()
+    fun deleteJacRedServer(address: String) = jacRed.delete(address)
 
     fun saveRuTrackerSite(site: RuTrackerSite) {
         sitePreferences.edit().putString("host", site.host).apply()
