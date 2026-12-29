@@ -354,26 +354,46 @@ internal class HomeSearch(
     @Composable
     private fun QueryHistoryDialog(history: List<String>, enabled: Boolean) {
         val close = remember { FocusRequester() }
-        Dialog(onDismissRequest = ::closeQueryHistory, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            LaunchedEffect(Unit) { close.requestFocus() }
+        var confirming by remember { mutableStateOf(false) }
+        Dialog(onDismissRequest = { if (confirming) confirming = false else closeQueryHistory() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            LaunchedEffect(confirming, history.isEmpty()) { close.requestFocus() }
             Column(Modifier.width(620.dp).heightIn(max = 450.dp)
                 .tvDialogPanel().padding(TvLayout.panelPadding),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    HomeLabel("Последние запросы:", 22, color(AppColors.TEXT_PRIMARY), Modifier.weight(1f))
-                    TvActionButton("Закрыть", Modifier.focusRequester(close), onClick = ::closeQueryHistory)
+                    if (confirming) {
+                        HomeLabel("Очистить историю запросов?", 20, color(AppColors.TEXT_PRIMARY), Modifier.weight(1f))
+                        TvActionButton("Отмена", Modifier.focusRequester(close)) { confirming = false }
+                    } else {
+                        HomeLabel("Последние запросы:", 22, color(AppColors.TEXT_PRIMARY), Modifier.weight(1f))
+                        TvActionButton("Закрыть", Modifier.focusRequester(close), onClick = ::closeQueryHistory)
+                    }
+                }
+                if (confirming) {
+                    HomeLabel("Все запросы будут удалены. Библиотека и избранное сохранятся.", 16, color(AppColors.TEXT_SECONDARY))
+                    HomeButton("Удалить все запросы", Modifier.height(48.dp)) {
+                        confirming = false
+                        callback.onClearHistoryRequested()
+                    }
+                    return@Column
                 }
                 if (history.isEmpty()) HomeLabel("Запросов пока нет", 16, color(AppColors.TEXT_SECONDARY))
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).testTag("query-history-list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(history) { item ->
-                        HomeButton(item, Modifier.heightIn(min = 44.dp), enabled = enabled, textMaxLines = 2, outlined = true) {
-                            queryHistoryVisible = false
-                            setSearchQuery(item)
-                            callback.onHistoryQuerySelected(item)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                HomeButton(item, Modifier.heightIn(min = 44.dp), enabled = enabled, textMaxLines = 2, outlined = true) {
+                                    queryHistoryVisible = false
+                                    setSearchQuery(item)
+                                    callback.onHistoryQuerySelected(item)
+                                }
+                            }
+                            TvActionButton("Удалить") { callback.onRemoveHistoryQuery(item) }
                         }
                     }
                 }
-                HomeButton("Очистить историю", Modifier.height(44.dp), enabled = enabled, onClick = callback::onClearHistoryRequested)
+                HomeButton("Очистить историю", Modifier.height(44.dp), enabled = history.isNotEmpty()) { confirming = true }
             }
         }
     }

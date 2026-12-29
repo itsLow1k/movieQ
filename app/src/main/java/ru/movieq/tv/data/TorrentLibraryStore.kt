@@ -36,16 +36,19 @@ internal class TorrentLibraryStore(
     private var needsReconciliation = true
     private var legacyCacheChecked = false
 
-    suspend fun clearSearchHistory() {
-        torrentHistoryMutex.withLock { dataStore.edit { clearSearchHistory(it) } }
+    suspend fun clearSearchHistory(query: String? = null) {
+        torrentHistoryMutex.withLock { dataStore.edit { clearSearchHistory(it, query) } }
     }
 
-    private fun clearSearchHistory(prefs: MutablePreferences) {
-        prefs.remove(PREF_SEARCH_HISTORY)
+    private fun clearSearchHistory(prefs: MutablePreferences, query: String? = null) {
+        fun matches(value: String) = value.isNotEmpty() && (query == null || value.trim().equals(query, ignoreCase = true))
+        if (query == null) prefs.remove(PREF_SEARCH_HISTORY)
+        else prefs[PREF_SEARCH_HISTORY] = prefs[PREF_SEARCH_HISTORY].orEmpty().lineSequence()
+            .filterNot(::matches).joinToString("\n")
         for (key in libraryKeys(prefs)) {
             val items = TorrentLibraryCodec.decodeStored(prefs[key])
-            if (items.any { it.searchQuery.isNotEmpty() }) {
-                prefs[key] = TorrentLibraryCodec.encode(items.map { it.copy(searchQuery = "") })
+            if (items.any { matches(it.searchQuery) }) {
+                prefs[key] = TorrentLibraryCodec.encode(items.map { if (matches(it.searchQuery)) it.copy(searchQuery = "") else it })
             }
         }
     }
@@ -362,7 +365,8 @@ internal class TorrentLibraryStore(
         val key = torrentHistory.key(entry)
         val favorites = favoriteItems(prefs)
         val previous = favorites.filterNot { torrentHistory.key(it) == key }
-        val favorite = requested ?: (previous.size == favorites.size)
+        val wasFavorite = previous.size != favorites.size
+        val favorite = requested ?: !wasFavorite
         val updated = if (favorite) listOf(entry) + previous else previous
         val recent = recentItems(prefs)
         val hasSavedPayload = torrentHistory.storageKind(item) in setOf(TorrentStorageKind.FILE, TorrentStorageKind.MAGNET)
@@ -382,6 +386,9 @@ internal class TorrentLibraryStore(
         dataStore.edit {
             it[PREF_FAVORITE_TORRENTS] = TorrentLibraryCodec.encode(updated)
             it[PREF_LAUNCHED_TORRENTS] = TorrentLibraryCodec.encode(updatedRecent)
+        }
+        if (favorite != wasFavorite) {
+            ru.movieq.tv.Metrics.hit(if (favorite) ru.movieq.tv.Metric.ADD else ru.movieq.tv.Metric.REMOVE)
         }
         reconcilePayloads()
         favorite

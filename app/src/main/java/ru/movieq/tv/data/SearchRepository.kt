@@ -57,8 +57,8 @@ class SearchRepository(private val preferences: AppPreferences) {
         preferences.saveSearchQueryAsync(query)
     }
 
-    suspend fun clearHistoryAsync() {
-        preferences.clearSearchHistoryAsync()
+    suspend fun clearHistoryAsync(query: String? = null) {
+        preferences.clearSearchHistoryAsync(query)
     }
 
 }

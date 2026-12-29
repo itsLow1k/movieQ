@@ -9,7 +9,7 @@ class MetricsTest {
         val values = mapOf("actions:library" to 3, "errors:crash" to 1, "errors:private" to 2,
             "source:HTML" to 5, "region:US" to 1, "version" to 15, "search_time:slow" to -1,
             "actions:search" to 10001, "errors:player" to "details", "load_time:fast" to 7)
-        assertEquals(mapOf("actions:library" to 3, "errors:crash" to 1, "source:HTML" to 5,
+        assertEquals(mapOf("region:US" to 1, "actions:library" to 3, "errors:crash" to 1, "source:HTML" to 5,
             "load_time:fast" to 7), queuedCounters(values))
     }
 
@@ -20,7 +20,15 @@ class MetricsTest {
         assertEquals(InstallationDevice.BOX, installationDevice(false, false, 720, false, true))
         assertEquals(InstallationDevice.TV_UNKNOWN, installationDevice(true, true, 720, false, false))
         assertEquals(InstallationDevice.OTHER, installationDevice(false, false, 720, false, false))
-        assertEquals(emptyMap<String, Int>(), queuedCounters(mapOf("device:phone" to 1, "device:model" to 1)))
+        assertEquals(mapOf("device:phone" to 1), queuedCounters(mapOf("device:phone" to 1, "device:model" to 1)))
+    }
+
+    @Test fun onlyFixedCategoriesAndVersionNumbersAreAccepted() {
+        val accepted = listOf("version:1.3.1b", "upgrade:1.3.1b", "stage:done.1.3.1b", "source:HD_REZKA",
+            "duration:HDREZKA.fast", "result:RUTOR.cancel", "frame_time:long", "actions:handoff")
+        val rejected = listOf("upgrade:private", "result:HTML.query", "stage:upgraded.1.2.3",
+            "device:secret", "duration:user.long", "delivery_upgrade:1.3.1b")
+        assertEquals(accepted.toSet(), queuedCounters((accepted + rejected).associateWith { 1 }).keys)
     }
 
     @Test fun durationBuckets() {

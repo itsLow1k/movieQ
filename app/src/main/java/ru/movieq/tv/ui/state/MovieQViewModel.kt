@@ -2,7 +2,6 @@ package ru.movieq.tv.ui.state
 
 import ru.movieq.tv.FailureAt
 import ru.movieq.tv.Metrics
-import ru.movieq.tv.Metric
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -221,10 +220,13 @@ class MovieQViewModel(
         }
     }
 
-    fun clearSearchHistory(onCleared: () -> Unit = {}) {
+    fun clearSearchHistory(query: String? = null, onCleared: () -> Unit = {}) {
         launchOperation("Не удалось очистить историю запросов") {
-            withContext(Dispatchers.IO) { searchRepository.clearHistoryAsync() }
-            updateSearchHistory(emptyList())
+            val history = withContext(Dispatchers.IO) {
+                searchRepository.clearHistoryAsync(query)
+                searchRepository.getHistoryAsync()
+            }
+            updateSearchHistory(history)
             refreshRecentAndLibrary()
             onCleared()
         }
@@ -356,7 +358,6 @@ class MovieQViewModel(
     }
 
     internal fun toggleTorrentFavorite(item: TorrentItem, onSaved: (Boolean) -> Unit) {
-        Metrics.hit(Metric.FAVORITE)
         launchOperation("Не удалось изменить избранное") {
             val favorite = withContext(Dispatchers.IO) { searchRepository.toggleTorrentFavoriteAsync(item) }
             refreshRecentAndLibrary()

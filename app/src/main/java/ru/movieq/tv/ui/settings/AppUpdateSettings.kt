@@ -74,7 +74,7 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
     internal fun showUpdate(asset: MovieQRelease.Asset, returning: Boolean = false) {
         val title = "Доступна версия ${asset.version}"
         val canDownload = activity.packageName == MovieQRelease.PACKAGE
-        if (canDownload && !returning) Metrics.hit(Metric.OFFER)
+        if (canDownload && !returning) Metrics.update(Metric.OFFER, asset.version)
         val message = if (canDownload) "Установлена версия ${BuildConfig.VERSION_NAME}."
             else "Обновление с GitHub доступно для обычной сборки movieQ."
         val choices = buildList {
@@ -109,16 +109,17 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
         var progress by mutableStateOf<MovieQRelease.Progress>(MovieQRelease.Progress.Connecting)
         runTask("Обновление movieQ до ${asset.version}", "Не удалось скачать обновление", FailureAt.DOWNLOAD,
             content = { UpdateProgress(asset.size, progress) }) {
-            Metrics.hit(Metric.DOWNLOAD)
+            Metrics.update(Metric.DOWNLOAD, asset.version)
             val apk = try {
                 MovieQRelease.download(activity, asset) { progress = it }
             } catch (cancel: CancellationException) {
+                Metrics.update(Metric.CANCEL, asset.version)
                 throw cancel
             } catch (error: Exception) {
-                Metrics.hit(Metric.UPDATE_ERROR)
+                Metrics.update(Metric.UPDATE_ERROR, asset.version)
                 throw error
             }
-            Metrics.hit(Metric.DOWNLOADED)
+            Metrics.update(Metric.DOWNLOADED, asset.version)
             showInstall(apk, asset.version)
         }
     }
@@ -145,17 +146,19 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             return
         }
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.provider", apk)
-        launch(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Не удалось открыть установщик Android.")
+        if (launch(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Не удалось открыть установщик Android.")) Metrics.update(Metric.INSTALL, version)
     }
 
-    private fun launch(intent: Intent, message: String) {
+    private fun launch(intent: Intent, message: String): Boolean {
         try {
             activity.startActivity(intent)
+            return true
         } catch (error: RuntimeException) {
             Metrics.failure(FailureAt.INSTALL, error)
             AppErrorLogger.log("AppUpdateSettings", "Cannot start update action", error)
             showMessage("Установка недоступна", message)
+            return false
         }
     }
 

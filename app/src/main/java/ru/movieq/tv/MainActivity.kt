@@ -576,6 +576,10 @@ open class MainActivity : ComponentActivity(),
         onSearchRequested(query)
     }
 
+    override fun onRemoveHistoryQuery(query: String) {
+        viewModel.clearSearchHistory(query)
+    }
+
     override fun onClearHistoryRequested() {
         searchController.clearHistory()
     }
@@ -598,6 +602,7 @@ open class MainActivity : ComponentActivity(),
     }
 
     override fun onTorrServerActivityStarted() {
+        Metrics.hit(Metric.HANDOFF)
         torrentHandoffPending = true
         restoreSearchFocusOnResume = true
     }

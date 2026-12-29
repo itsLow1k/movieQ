@@ -94,6 +94,10 @@ internal class SearchSourcePreferences(context: Context) {
     val hdRezkaOrigins: List<String>
         get() = HdRezkaSite.choices(savedHdRezkaOrigins, hdRezkaOrigin, hiddenHdRezkaOrigins)
 
+    var autoPlayNextEpisode: Boolean
+        get() = sitePreferences.getBoolean("hdrezka_auto_next", true)
+        set(value) { sitePreferences.edit().putBoolean("hdrezka_auto_next", value).apply() }
+
     val hideHdRezkaPremiumQualities: Boolean
         get() = sitePreferences.getBoolean("hdrezka_hide_premium_qualities", false)
 

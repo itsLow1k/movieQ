@@ -20,6 +20,9 @@ import android.view.KeyEvent
 import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import ru.movieq.tv.data.settings.SearchSourcePreferences
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -195,6 +198,8 @@ internal fun HdRezkaPlaybackScreen(
     var switchDeadline by remember(player) { mutableLongStateOf(0L) }
     var notice by remember(player) { mutableStateOf<String?>(null) }
     var failed by remember(player) { mutableStateOf(false) }
+    val autoNext = remember(context) { SearchSourcePreferences(context).autoPlayNextEpisode }
+    var countdown by remember(player) { mutableStateOf<Int?>(null) }
     val playbackPreferences = remember(context) { PlaybackPreferences(context) }
     val controls = remember(player, playbackPreferences) {
         HdRezkaRemoteControls(player, playbackPreferences.hdRezkaVolumePercent, playbackPreferences.showHdRezkaVolume) {
@@ -210,6 +215,7 @@ internal fun HdRezkaPlaybackScreen(
         mutableStateOf(savedPosition.takeIf { it == 0L || playback.continueWatching })
     }
     var pendingRestart by remember(player) { mutableStateOf(false) }
+    var framePending by remember(player) { mutableStateOf(false) }
     var preparingSince by remember(player) { mutableStateOf(0L) }
     var mediaReady by remember(player) { mutableStateOf(false) }
     fun saveProgress() {
@@ -267,6 +273,8 @@ internal fun HdRezkaPlaybackScreen(
             })
             .setMediaMetadata(MediaMetadata.Builder().setTitle(label).build()).build()
         failed = false
+        if (preparingSince > 0) Metrics.hit(Metric.SWITCH)
+        framePending = true
         mediaReady = false
         player.setMediaItem(item, position)
         player.playWhenReady = resume
@@ -349,7 +357,8 @@ internal fun HdRezkaPlaybackScreen(
         val load = (if (direction == PlaybackCommand.PREVIOUS) currentPlayback.loadPrevious else currentPlayback.loadNext)
             ?: return
         if (resumeAfterSwitch != null) return
-        val wasPlaying = player.playWhenReady
+        // An ended stream can still have playWhenReady set. Never auto-retry a failed next episode.
+        val wasPlaying = player.playWhenReady && player.playbackState != Player.STATE_ENDED
         saveProgress()
         loadingEpisode = direction
         pauseForSwitch(resume = true)
@@ -429,10 +438,26 @@ internal fun HdRezkaPlaybackScreen(
                     }
                     currentPlayback.onReady(stream)
                 }
-                if (playbackState == Player.STATE_ENDED) saveProgress()
+                countdown = null
+                if (playbackState == Player.STATE_ENDED) {
+                    saveProgress()
+                    if (autoNext && currentPlayback.loadNext != null && mediaReady && player.playWhenReady &&
+                        resumeAfterSwitch == null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        controls.dismiss()
+                        countdown = 5
+                    }
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                if (framePending && preparingSince > 0) {
+                    framePending = false
+                    Metrics.firstFrame(preparingSince)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (!mediaReady) Metrics.hit(Metric.EARLY)
                 Metrics.hit(Metric.PLAYER_ERROR)
                 val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
                 Metrics.failure(FailureAt.PLAYER, error, media = error.errorCode, http = http ?: 0)
@@ -441,6 +466,7 @@ internal fun HdRezkaPlaybackScreen(
         }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                countdown = null
                 saveProgress()
                 controls.dismiss()
                 if (resumeAfterSwitch != null) resumeAfterSwitch = false
@@ -556,6 +582,9 @@ internal fun HdRezkaPlaybackScreen(
             },
             onRelease = { it.player = null }
         )
+        if (activity != null && !failed && startAt != null) {
+            VideoGestures(controls, changingStream)
+        }
         if (quickSeekFeedback != null) {
             val forward = quickSeekFeedback.forward
             val sign = if (forward) "+" else "−"
@@ -600,6 +629,30 @@ internal fun HdRezkaPlaybackScreen(
                 },
                 modifier = Modifier.align(Alignment.Center).size(48.dp).testTag("hdrezka-playback-loading")
             )
+        }
+        countdown?.let { seconds ->
+            fun playNext() {
+                if (countdown == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+                countdown = null
+                switchEpisode(PlaybackCommand.NEXT)
+            }
+            LaunchedEffect(seconds) {
+                delay(1_000)
+                if (countdown == seconds) {
+                    if (seconds == 1) playNext() else countdown = seconds - 1
+                }
+            }
+            Dialog(onDismissRequest = { countdown = null }) {
+                val cancel = remember { FocusRequester() }
+                Column(Modifier.widthIn(max = 400.dp).fillMaxWidth()
+                    .tvPanel(TvScreenColors.videoPanel).padding(TvLayout.panelPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TrackText("Следующая серия через $seconds с", 18, lines = 2)
+                    HomeButton("Смотреть сейчас", Modifier.fillMaxWidth().height(48.dp), primary = true) { playNext() }
+                    HomeButton("Отмена", Modifier.fillMaxWidth().height(48.dp).focusRequester(cancel)) { countdown = null }
+                }
+                LaunchedEffect(Unit) { cancel.requestFocus() }
+            }
         }
         if (exitRequestedAt != null) {
             TrackText("Нажмите «Назад» ещё раз, чтобы выйти", 17,
@@ -684,6 +737,24 @@ private fun trackAdjustment(
         }
         player.trackSelectionParameters = parameters.build()
     }
+}
+
+@Composable
+internal fun VideoGestures(controls: HdRezkaRemoteControls, changingStream: Boolean) {
+    Box(Modifier.fillMaxSize().testTag("hdrezka-gestures").pointerInput(controls, changingStream) {
+        detectTapGestures(
+            onTap = {
+                when {
+                    !controls.visible -> controls.open()
+                    controls.settingsOpen -> controls.back()
+                    else -> controls.dismiss()
+                }
+            },
+            onDoubleTap = { point ->
+                if (!controls.settingsOpen && !changingStream) controls.quickSeek(point.x >= size.width / 2f)
+            }
+        )
+    })
 }
 
 @OptIn(UnstableApi::class)

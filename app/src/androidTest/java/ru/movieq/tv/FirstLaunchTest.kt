@@ -56,7 +56,7 @@ class FirstLaunchTest {
         Metrics.post = { request ->
             val bytes = okio.Buffer()
             requireNotNull(request.body).writeTo(bytes)
-            reports.add(bytes.readUtf8())
+            reports.add(bytes.readUtf8().substringAfter('/'))
             204
         }
         try {
@@ -79,7 +79,7 @@ class FirstLaunchTest {
             awaitScreen(MainActivity::class.java)
             assertEquals(32L, marker.length())
             val until = SystemClock.elapsedRealtime() + 5000
-            while (!counts.getBoolean("deviceReported", false) && SystemClock.elapsedRealtime() < until) SystemClock.sleep(25)
+            while ((!counts.getBoolean("deviceReported", false) || "actions:launch:1" !in reports) && SystemClock.elapsedRealtime() < until) SystemClock.sleep(25)
             assertTrue("Expected automatic launch counter", "actions:launch:1" in reports)
             assertEquals(1, reports.count { it.startsWith("device:") })
             val normalized = listOf("LICENSE", "PRIVACY.md").joinToString("\n\n") { name ->

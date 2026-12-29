@@ -191,7 +191,7 @@ class AppPreferences(context: Context, private val dataStore: DataStore<Preferen
         }
     }
 
-    suspend fun clearSearchHistoryAsync() = library.clearSearchHistory()
+    suspend fun clearSearchHistoryAsync(query: String? = null) = library.clearSearchHistory(query)
 
     internal val rutorOrigins: List<String> get() = searchSources.rutorOrigins
     internal val rutorOrigin: String get() = searchSources.rutorOrigin

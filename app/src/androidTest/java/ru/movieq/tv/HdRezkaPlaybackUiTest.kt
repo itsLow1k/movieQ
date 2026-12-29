@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import ru.movieq.tv.ui.hdrezka.PlaybackCommand
+import ru.movieq.tv.ui.hdrezka.VideoGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
@@ -58,6 +59,7 @@ import ru.movieq.tv.data.source.hdrezka.HdRezkaTranslation
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSubtitle
 import ru.movieq.tv.data.source.hdrezka.HdRezkaEpisode
 import ru.movieq.tv.data.settings.PlaybackPreferences
+import ru.movieq.tv.data.settings.SearchSourcePreferences
 import ru.movieq.tv.debug.OfflineSearchDebugActivity
 import ru.movieq.tv.ui.hdrezka.HdRezkaPlayback
 import ru.movieq.tv.ui.hdrezka.HdRezkaPlayButton
@@ -784,6 +786,71 @@ class HdRezkaPlaybackUiTest {
         } finally {
             releaseNext.complete(Unit)
         }
+    }
+
+    @Test fun doubleTapSeeksTenSecondsInBothDirections() {
+        val activity = compose.activity
+        lateinit var player: ExoPlayer
+        lateinit var controls: HdRezkaRemoteControls
+        compose.runOnUiThread {
+            player = ExoPlayer.Builder(activity).setMediaSourceFactory(DefaultMediaSourceFactory(
+                DataSource.Factory { ByteArrayDataSource(wave(60)) })).build()
+            player.setMediaItem(androidx.media3.common.MediaItem.fromUri("https://fixture.example/touch.wav"))
+            player.prepare()
+            controls = HdRezkaRemoteControls(player, 100, false) {}
+            activity.setContent {
+                DisposableEffect(player) { onDispose { player.release() } }
+                VideoGestures(controls, false)
+            }
+        }
+        waitForEpisode(player, "touch.wav")
+        val video = compose.onNodeWithTag("hdrezka-gestures")
+        video.performTouchInput { doubleClick(centerRight - androidx.compose.ui.geometry.Offset(60f, 0f)) }
+        compose.runOnIdle {
+            assertEquals(10_000L, player.currentPosition)
+            assertFalse(controls.visible)
+        }
+        video.performTouchInput { doubleClick(centerLeft + androidx.compose.ui.geometry.Offset(60f, 0f)) }
+        compose.runOnIdle { assertEquals(0L, player.currentPosition) }
+        video.performTouchInput { click() }
+        compose.waitUntil(2_000) { controls.visible }
+    }
+
+    @Test fun disabledAutoNextLeavesThePlayerAtTheEnd() {
+        val preferences = SearchSourcePreferences(compose.activity)
+        val original = preferences.autoPlayNextEpisode
+        try {
+            preferences.autoPlayNextEpisode = false
+            val player = startEpisodePair { error("Unexpected next episode request") }
+            waitForEpisode(player, "first.wav")
+            compose.runOnIdle { player.seekTo(player.duration - 150) }
+            compose.waitUntil(5_000) {
+                var ended = false
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    ended = player.playbackState == Player.STATE_ENDED
+                }
+                ended
+            }
+            compose.onNodeWithText("Смотреть сейчас").assertDoesNotExist()
+        } finally {
+            preferences.autoPlayNextEpisode = original
+        }
+    }
+
+    @Test fun endOfEpisodeAllowsCancellationAndAutoStartsTheNextEpisode() {
+        val player = startEpisodePair {}
+        waitForEpisode(player, "first.wav")
+        compose.runOnIdle { player.seekTo(player.duration - 150) }
+        compose.waitUntil(5_000) { compose.onNodeWithText("Отмена").isDisplayed() }
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNodeWithText("Смотреть сейчас").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(Player.STATE_ENDED, player.playbackState)
+            player.seekTo(player.duration - 200)
+            player.play()
+        }
+        waitForEpisode(player, "second.wav")
+        compose.runOnIdle { assertTrue(player.playWhenReady) }
     }
 
     private fun startEpisodePair(

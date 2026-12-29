@@ -152,7 +152,7 @@ class SearchController(
         }
     }
 
-    private var searchStarted = 0L
+    private var searchStarted: ru.movieq.tv.SearchMeasurement? = null
 
     private fun prepareAndStartSearch(query: String) {
         if (!searchInProgress) return
@@ -308,8 +308,8 @@ class SearchController(
     }
     private fun showSearchLoading(query: String?) { viewModel.setMainContentFocusBlocked(true); searchResultsView.showLoading(query) }
     private fun showSearchResults(query: String?, items: List<TorrentItem>, error: String?, warning: String? = null) {
-        Metrics.finishSearch(searchStarted, error != null)
-        searchStarted = 0L
+        Metrics.finishSearch(searchStarted, error != null, items.isEmpty(), warning != null)
+        searchStarted = null
         if (error == null && pendingChallengeQuery == query && query != null) viewModel.saveSearchQuery(query)
         stopSearchWork()
         val settings = viewModel.settingsState.value.search
@@ -321,6 +321,8 @@ class SearchController(
     private fun setSearchInProgress(inProgress: Boolean, status: String) { searchInProgress = inProgress; viewModel.updateSearchProgress(inProgress, status) }
 
     private fun stopSearchWork() {
+        Metrics.finishSearch(searchStarted, cancelled = true)
+        searchStarted = null
         pendingChallengeQuery = null
         searchGeneration++
         searchLaunchJob?.cancel()

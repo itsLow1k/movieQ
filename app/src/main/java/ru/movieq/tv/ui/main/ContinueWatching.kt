@@ -46,10 +46,11 @@ internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compa
         Column(Modifier.fillMaxWidth().testTag("continue-watching").tvPanelFrame().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HomeLabel("Продолжить просмотр", 14, TvScreenColors.accent)
+            viewing.item.episode?.let { HomeLabel(it.label, 14, TvScreenColors.secondaryText) }
             HomeLabel(viewing.item.title, 18, ink, weight = FontWeight.Bold, maxLines = 2)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (count > 1) HomeButton("‹", Modifier.size(48.dp)) { onStep(-1) }
-                TitleButton(if (viewing.position > 0) "С $position" else "Продолжить",
+                TitleButton(if (viewing.position > 0) "С $position" else if (viewing.item.episode != null) "Следующая серия" else "Продолжить",
                     actionModifier.weight(1f).height(48.dp).testTag("continue-watching-play"),
                     primary = true, icon = HomeIcon.PLAY, onClick = onContinue)
                 if (count > 1) HomeButton("›", Modifier.size(48.dp)) { onStep(1) }
@@ -94,7 +95,7 @@ internal fun ContinueWatching(viewing: SavedViewing, loader: PosterLoader, compa
             HomeLabel(when {
                 viewing.item.source != TorrentSource.HD_REZKA -> "Через TorrServe"
                 viewing.position > 0 -> timeLabel
-                else -> "С начала"
+                else -> "Следующая серия"
             }, 14,
                 TvScreenColors.secondaryText, maxLines = 1)
         }

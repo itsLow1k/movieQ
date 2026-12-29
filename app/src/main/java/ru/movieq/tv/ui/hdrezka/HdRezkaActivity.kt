@@ -295,14 +295,16 @@ internal class HdRezkaActivity : ComponentActivity() {
                     }
                     titles.addAll(batch.titles)
                 }
-                Metrics.finishSearch(started, false)
+                Metrics.finishSearch(started, empty = titles.isEmpty(), partial = quickSearchStatus != null)
                 results.status = when {
                     titles.isEmpty() -> "Фильмы и сериалы не найдены"
                     else -> quickSearchStatus
                 }
             } catch (error: CancellationException) {
+                Metrics.finishSearch(started, cancelled = true)
                 throw error
             } catch (error: HdRezkaSearchLoginRequired) {
+                Metrics.finishSearch(started, cancelled = true)
                 setResult(RESULT_OK, Intent().putExtra(EXTRA_LOGIN_ORIGIN, error.origin.toString()))
                 finish()
                 return@launch
@@ -375,7 +377,11 @@ internal class HdRezkaActivity : ComponentActivity() {
                 val season = selection?.getInt(EXTRA_SEASON, -1)?.takeIf { n -> catalogue.episodes.any { it.season == n } }
                 val number = selection?.getInt(EXTRA_EPISODE, -1) ?: -1
                 setup.season = season ?: catalogue.episodes.first().season
-                val episode = if (season != null) HdRezkaEpisode(season, number) else progress.lastEpisode(titleKey)
+                val episode = when {
+                    season != null -> HdRezkaEpisode(season, number)
+                    selection?.getBoolean(EXTRA_CONTINUE) == true && number >= 0 -> null
+                    else -> progress.lastEpisode(titleKey)
+                }
                 episode?.takeIf { it in catalogue.episodes }?.let {
                     setup.episode = it
                     setup.season = it.season
@@ -466,6 +472,7 @@ internal class HdRezkaActivity : ComponentActivity() {
         val item = details.title.libraryItem(episode)
         val episodes = setup.episodes
         val index = episode?.let(episodes::indexOf) ?: -1
+        val nextEpisode = episodes.getOrNull(index + 1).takeIf { index >= 0 }
         fun loadEpisode(target: HdRezkaEpisode?): (suspend (HdRezkaStream) -> HdRezkaPlayback)? = target?.let { selectedEpisode ->
             { selected ->
                 val next = setup.optionsFor(client, selectedEpisode)
@@ -480,6 +487,7 @@ internal class HdRezkaActivity : ComponentActivity() {
             onReady = { selected ->
                 if (!recorded) {
                     recorded = true
+                    if (episode != null) progress.rememberNext(TorrentHistoryStore.itemKey(item), nextEpisode)
                     lifecycleScope.launch {
                         updateLibrary("Не удалось сохранить видео в истории") { library.recordOnlinePlayback(details.title.libraryItem()) }
                     }
@@ -496,7 +504,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                 }
             },
             loadPrevious = loadEpisode(episodes.getOrNull(index - 1)),
-            loadNext = loadEpisode(episodes.getOrNull(index + 1).takeIf { index >= 0 }),
+            loadNext = loadEpisode(nextEpisode),
             loadQualities = options.load
         )
     }
@@ -965,6 +973,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                 .putExtra(EXTRA_TITLE_NAME, item.title)
                 .putExtra(EXTRA_TITLE_URL, item.url)
                 .putExtra(EXTRA_CONTINUE, continueWatching)
+                .putExtra(STATE_PLAYER, continueWatching)
                 .apply {
                     if (continueWatching) item.episode?.let {
                         putExtra(EXTRA_SEASON, it.season)

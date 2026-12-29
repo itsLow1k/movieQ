@@ -411,7 +411,13 @@ class UserExperienceTest {
             shot("continue-watching")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.runOnIdle { assertEquals(listOf(episode), selected) }
+            progress.rememberNext(episodeKey, HdRezkaEpisode(3, 1))
             progress.save(episodeKey, 70_000L, 70_000L)
+            compose.runOnUiThread { screen.refreshPlaybackProgress() }
+            compose.waitUntil(5_000) { compose.onNodeWithText("Следующая серия").isDisplayed() }
+            play.performClick()
+            compose.runOnIdle { assertEquals(LibraryEpisode(3, 1), selected.last().episode) }
+            progress.rememberNext(episodeKey, null)
             compose.runOnUiThread { screen.refreshPlaybackProgress() }
             compose.waitUntil(5_000) { !play.isDisplayed() }
             compose.onNodeWithTag("main-recent-list").assertExists()
@@ -598,6 +604,9 @@ class UserExperienceTest {
                     override fun onVoiceSearchRequested() = Unit
                     override fun onSearchRequested(query: String?) = Unit
                     override fun onHistoryQuerySelected(query: String?) { searched.add(query) }
+                    override fun onRemoveHistoryQuery(query: String) {
+                        state.value = state.value.copy(history = state.value.history - query)
+                    }
                     override fun onClearHistoryRequested() { state.value = state.value.copy(history = emptyList()) }
                     override fun onTorrentSelected(item: TorrentItem?) { item?.let(opened::add) }
                 })
@@ -639,7 +648,11 @@ class UserExperienceTest {
         compose.onNodeWithText(queries[9]).assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(listOf(queries[9]), searched) }
         compose.onNodeWithText("Все запросы").performClick()
+        compose.onAllNodesWithText("Удалить").onFirst().performClick()
+        compose.onNode(hasText(queries[0]) and inHistory).assertDoesNotExist()
+        compose.onNode(hasText(queries[1]) and inHistory).assertIsDisplayed()
         compose.onNodeWithText("Очистить историю").performClick()
+        compose.onNodeWithText("Удалить все запросы").performClick()
         compose.onNodeWithText("Запросов пока нет").assertIsDisplayed()
         compose.onNodeWithText("Закрыть").performClick()
         compose.onNodeWithTag("search-input").assertIsFocused().assertIsDisplayed()

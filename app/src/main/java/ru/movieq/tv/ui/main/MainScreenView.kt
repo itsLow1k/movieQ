@@ -128,6 +128,7 @@ class MainScreenView(
         fun onSearchQueryChanged(query: String) = Unit
         fun onHistoryQuerySelected(query: String?)
         fun onClearHistoryRequested()
+        fun onRemoveHistoryQuery(query: String) {}
         fun onTorrentSelected(item: TorrentItem?)
         fun onContinueWatching(item: TorrentItem) = onTorrentSelected(item)
     }

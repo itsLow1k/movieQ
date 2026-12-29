@@ -69,6 +69,7 @@ android {
     }
     buildTypes {
         debug {
+            buildConfigField("String", "REPORT_KEY", "\"" + "0".repeat(64) + "\"")
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             resValue("string", "app_name", "movieQ (debug)")
@@ -89,6 +90,7 @@ android {
         // Isolated, optimized APK for emulator smoke checks, never a distribution artifact.
         create("releaseCheck") {
             initWith(getByName("release"))
+            buildConfigField("String", "REPORT_KEY", "\"\"")
             applicationIdSuffix = ".releasecheck"
             versionNameSuffix = "-releasecheck"
             resValue("string", "app_name", "movieQ (release check)")
@@ -130,6 +132,7 @@ dependencies {
         }
     }
     coreLibraryDesugaring(libs.desugar.jdk.nio)
+    implementation("androidx.work:work-runtime:2.10.1")
     implementation(libs.jsoup)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.hls)
@@ -160,3 +163,9 @@ val legalAssets = tasks.register<Sync>("prepareLegalAssets") {
 }
 android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/legalAssets").get().asFile)
 tasks.named("preBuild").configure { dependsOn(legalAssets) }
+
+if (hasReleaseSigning && reportKey.isEmpty()) {
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        doFirst { error("Signed movieQ release requires MOVIEQ_REPORT_KEY or movieq-count.key") }
+    }
+}

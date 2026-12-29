@@ -16,12 +16,32 @@ internal class HdRezkaProgress(context: Context) {
 
     fun unfinished(item: TorrentItem): SavedViewing? {
         if (item.source != TorrentSource.HD_REZKA) return null
-        val episode = item.episode ?: lastEpisode(TorrentHistoryStore.itemKey(item))
+        val titleKey = TorrentHistoryStore.libraryKey(item)
+        val episode = item.episode ?: lastEpisode(titleKey)
             ?.let { LibraryEpisode(it.season, it.number) }
         val target = item.copy(episode = episode)
         val key = TorrentHistoryStore.itemKey(target)
-        val position = position(key)
-        return if (position > 0) SavedViewing(target, position, preferences.getLong("$key.duration", 0)) else null
+        if (position(key) > 0) return viewing(target, key)
+        if (episode == null || !completed(key)) return null
+        val next = lastEpisode("$key.next") ?: return null
+        val nextItem = item.copy(episode = LibraryEpisode(next.season, next.number))
+        val nextKey = TorrentHistoryStore.itemKey(nextItem)
+        return if (completed(nextKey)) null else viewing(nextItem, nextKey)
+    }
+
+    private fun viewing(item: TorrentItem, key: String) =
+        SavedViewing(item, position(key), preferences.getLong("$key.duration", 0))
+
+    fun rememberNext(key: String, next: HdRezkaEpisode?) {
+        preferences.edit().apply {
+            if (next == null) {
+                remove("$key.next.season")
+                remove("$key.next.episode")
+            } else {
+                putInt("$key.next.season", next.season)
+                putInt("$key.next.episode", next.number)
+            }
+        }.apply()
     }
 
     fun lastEpisode(titleKey: String): HdRezkaEpisode? {

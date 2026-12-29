@@ -8,6 +8,11 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# Room creates the WorkManager database by reflection at application startup.
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    public <init>();
+}
+
 # Verbose development traces are not needed in an optimized distribution.
 -assumenosideeffects class android.util.Log {
     public static int v(...);

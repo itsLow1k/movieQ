@@ -119,6 +119,23 @@ class TorrentLibraryStoreTest {
         assertEquals(item, store.getTorrentLibraryAsync().single { it.favorite }.item)
     }
 
+    @Test fun removingOneQueryPreservesOtherQueriesAndLibraryItems() = runBlocking {
+        val preferences = MemoryStore()
+        val store = store(preferences)
+        val movie = item.copy(searchQuery = "Film")
+        val series = TorrentItem(title = "Show", url = "https://rezka.example/series/2-show.html",
+            source = TorrentSource.HD_REZKA, searchQuery = "Film 2")
+        preferences.edit { it[PREF_SEARCH_HISTORY] = "Film 2\nfilm\nShow" }
+        store.setTorrentFavoriteAsync(movie, true)
+        store.recordOnlinePlayback(series)
+
+        store.clearSearchHistory("film")
+
+        assertEquals("Film 2\nShow", preferences.data.value[PREF_SEARCH_HISTORY])
+        assertEquals(listOf(series), store.getLaunchedTorrentsAsync())
+        assertEquals(item, store.getTorrentLibraryAsync().single { it.favorite }.item)
+    }
+
     @Test fun disabledHistoryKeepsQueriesOutOfTheLibrary() = runBlocking {
         val preferences = MemoryStore()
         val store = store(preferences)

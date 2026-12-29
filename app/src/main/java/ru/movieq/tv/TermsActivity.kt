@@ -182,7 +182,7 @@ internal class TermsActivity : Activity() {
     }
 
     companion object {
-        private fun Activity.marker() = java.io.File(noBackupFilesDir, "movieq-terms")
+        private fun android.content.Context.marker() = java.io.File(noBackupFilesDir, "movieq-terms")
 
         private fun Activity.readDocuments() = listOf("LICENSE", "PRIVACY.md").joinToString("\n\n") { name ->
             assets.open(name).bufferedReader().use { it.readText() }.removePrefix("\uFEFF").replace("\r\n", "\n")
@@ -191,7 +191,9 @@ internal class TermsActivity : Activity() {
         private fun version(documents: String) =
             MessageDigest.getInstance("SHA-256").digest(documents.toByteArray())
 
-        private fun Activity.accepted(): Boolean {
+        internal fun hasAccepted(context: android.content.Context) = runCatching { context.accepted() }.getOrDefault(false)
+
+        private fun android.content.Context.accepted(): Boolean {
             val file = marker()
             return file.isFile && file.length() == 32L &&
                 file.readBytes().toHexString() == BuildConfig.LEGAL_DOCUMENTS_SHA256

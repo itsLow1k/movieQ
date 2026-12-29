@@ -35,7 +35,7 @@ def valid(bucket):
     return bool(m and m[4] in STAGES and m[5] in CAUSES and (m[7] == "0" or m[4] == "player"))
 
 
-def render(rows):
+def render(rows, form=""):
     items = []
     for bucket, total, first, last in rows:
         if not valid(bucket):
@@ -60,4 +60,4 @@ def render(rows):
     content = "".join(items) or "<p>Пока нет подробных отчётов за этот период.</p>"
     return ('<section class="diagnostics"><h2>Диагностика ошибок</h2>'
             '<small>Частые сбои сверху · раскройте строку для разбора. Эти события могут входить в общие счётчики.</small>'
-            + content + '</section>')
+            + form + content + '</section>')

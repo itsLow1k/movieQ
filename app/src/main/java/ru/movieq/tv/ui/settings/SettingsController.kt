@@ -124,6 +124,7 @@ class SettingsController internal constructor(
     private var rutorMirrorsOpen by mutableStateOf(false)
     private var hdRezkaOrigin by mutableStateOf(sourcePreferences.hdRezkaOrigin)
     private var hdRezkaOrigins by mutableStateOf(sourcePreferences.hdRezkaOrigins)
+    private var autoPlayNextEpisode by mutableStateOf(sourcePreferences.autoPlayNextEpisode)
     private var hideHdRezkaPremiumQualities by mutableStateOf(sourcePreferences.hideHdRezkaPremiumQualities)
     private var hidePremiumTranslations by mutableStateOf(sourcePreferences.hideHdRezkaPremiumTranslations)
     private var hdRezkaDomainsOpen by mutableStateOf(false)
@@ -657,6 +658,10 @@ class SettingsController internal constructor(
                 ) {
                     hidePremiumTranslations = !hidePremiumTranslations
                     sourcePreferences.saveHideHdRezkaPremiumTranslations(hidePremiumTranslations)
+                }
+                rows.SettingRow("hdRezkaAutoNext", "Автопереход к следующей серии", checked = autoPlayNextEpisode) {
+                    autoPlayNextEpisode = !autoPlayNextEpisode
+                    sourcePreferences.autoPlayNextEpisode = autoPlayNextEpisode
                 }
             }
             val content by remember { sourcePreferences.observeHdRezkaContent() }

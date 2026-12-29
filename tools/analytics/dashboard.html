@@ -20,13 +20,22 @@ footer{{padding:14px 0 24px}}b{{font-variant-numeric:tabular-nums}}
 .diagnostics{{margin-top:16px}}details{{border-top:1px solid #293953;margin-top:14px;padding-top:14px}}
 summary{{cursor:pointer;color:#b9c9de}}summary b{{color:#70f2ce}}details p{{margin:10px 0}}
 pre{{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;color:#bcceff;background:#0a101c;border-radius:10px;padding:14px}}
+form{{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}}
+input,select,button{{max-width:100%;border:1px solid #375071;border-radius:10px;padding:8px;background:#182335;color:#edf2fa;font:inherit}}
+button{{background:#65e8c2;color:#06241e;cursor:pointer}}
 </style>
 <header><div class="logo">movie<em>Q</em></div><nav>{filters}<a href="/sources">Серверы источников</a><a href="/security">Защита входа</a><a href="/password">Сменить пароль</a></nav></header>
 <h1>Статистика приложения</h1>
-<small>Автоматические отчёты · по дате получения, UTC · без подсчёта уникальных пользователей</small>
+<div class="range"><span>Последний приём · {last_report}</span><a href="/?days={days}">Обновить</a></div>
+<small>Подписанные запросы за час · принято {accepted} · повторов {repeated} · отклонено {rejected}<br>
+Автообновление раз в минуту · по дате получения, UTC · текущий день неполный · без подсчёта уникальных пользователей</small>
 <div class="summary">{summary}</div>
 <section><h2>Запуски по дням</h2><div class="chart">{bars}</div><div class="range"><span>{start}</span><span>{end}</span></div></section>
 {failures}
 <main>{cards}</main>
-<footer>¹ Первый запуск после повышения версии. ² Ошибки поиска, плеера, TorrServe и необработанные исключения.<br>
-Регион берётся из настроек языка и региона Android и может отличаться от фактического местоположения. Регион, версия приложения и Android учитываются до одного раза за сутки с каждой активной установки. Доставка может быть неполной.</footer></html>
+<footer>¹ Первый запуск после повышения версии. Старые версии сообщали только сам факт обновления. ² Ошибки поиска, плеера, TorrServe, загрузки APK и необработанные исключения.<br>
+Регион берётся из настроек языка и региона Android и может отличаться от фактического местоположения. Регион и Android учитываются раз в сутки, версия также при обновлении. Доставка может быть неполной.</footer><script>const refresh = () => {{
+  if (!document.hidden && !document.querySelector("form:focus-within") && !document.querySelector("form").dataset.edited && !document.querySelector('details[open]') && !window.getSelection().toString()) location.reload()
+}}
+document.querySelector("form").addEventListener("input", e => e.currentTarget.dataset.edited = "yes")
+setInterval(refresh, 60000)</script></html>

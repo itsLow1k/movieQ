@@ -1,4 +1,5 @@
 """Aggregate counters with short-lived replay protection."""
+import time
 import fcntl
 import json
 import os
@@ -36,13 +37,22 @@ with ZipFile(Path(__file__).with_name("flags.zip")) as archive:
 BANDS = {"fast": "До 1 с", "medium": "1–3 с", "slow": "3–10 с", "long": "От 10 с"}
 GROUPS = {
     "actions": ("Действия", {"launch": "Запуск", "library": "Библиотека", "settings": "Настройки",
-                            "voice": "Голосовой поиск", "search": "Поиск", "torrent": "Выбор раздачи",
-                            "play": "Запуск плеера HDRezka", "favorite": "Изменение избранного"}),
+                            "voice": "Вызов голосового поиска", "search": "Поиск", "torrent": "Выбор раздачи",
+                            "play": "Поток HDRezka готов", "favorite": "Изменение избранного",
+                            "add": "В избранное · раздачи", "remove": "Из избранного · раздачи",
+                            "handoff": "Передано в TorrServe", "frame": "Первый кадр HDRezka",
+                            "switch": "Повторная подготовка потока", "early": "Ошибка до готовности",
+                            "overflow": "Пропущено групп диагностики"}),
     "source": ("Поисковые запросы", {"HTML": "RuTracker", "RUTOR": "Rutor", "JACRED": "JacRed", "HD_REZKA": "HDRezka"}),
+    "upgrade": ("Обновились до версии", {"unknown": "Версия неизвестна"}),
+    "stage": ("Этапы по целевой версии", {}),
+    "result": ("Итоги поиска по источникам", {}),
+    "duration": ("Успешные поиски по времени", {}),
+    "frame_time": ("До первого кадра HDRezka", BANDS),
     "update": ("Обновления", {"offer": "Предложено", "start": "Начата загрузка", "done": "APK скачан",
-                              "upgraded": "Запуск после обновления", "failed": "Сбой загрузки"}),
+                              "upgraded": "Запуск после обновления", "failed": "Сбой загрузки", "cancel": "Загрузка прервана", "install": "Открыт установщик"}),
     "errors": ("Ошибки", {"search": "Поиск", "player": "Плеер HDRezka", "crash": "Необработанное исключение", "torrent": "TorrServe недоступен"}),
-    "device": ("Установки по типу устройства", {
+    "device": ("Впервые сообщили тип устройства", {
         "phone": "Смартфоны", "tablet": "Планшеты", "tv": "Телевизоры",
         "box": "ТВ-боксы и стики", "tvunknown": "ТВ или приставка", "other": "Прочие устройства"}),
     "version": ("Версии movieQ", {}), "android": ("Версии Android", {}),
@@ -52,8 +62,13 @@ GROUPS = {
 }
 
 
+RESULTS = {"ok": "Найдено", "empty": "Пусто", "partial": "Неполная выдача",
+           "error": "Ошибка", "cancel": "Прервано"}
+SOURCES = {k.replace("_", ""): v for k, v in GROUPS["source"][1].items()}
+
+
 def valid(key, bucket, count):
-    limit = 100 if key in ("diag", "update") else 1000
+    limit = 100 if key in ("diag", "update", "stage") else 1000
     if (key, bucket) == ("update", "upgraded"):
         limit = 1
     if not 1 <= count <= limit:
@@ -66,7 +81,13 @@ def valid(key, bucket, count):
         return count == 1 and bucket in REGIONS
     if key == "android":
         return count == 1 and bucket in {str(n) for n in range(6, 21)}
-    if key == "version":
+    if key == "stage":
+        stage, _, version = bucket.partition(".")
+        return stage in GROUPS["update"][1] and stage != "upgraded" and valid("version", version, 1)
+    if key in ("result", "duration"):
+        source, _, value = bucket.partition(".")
+        return source in SOURCES and value in (RESULTS if key == "result" else BANDS)
+    if key in ("version", "upgrade"):
         return count == 1 and bool(re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3}[a-z]?", bucket))
     return key in GROUPS and bucket in GROUPS[key][1]
 
@@ -76,11 +97,27 @@ def connect():
     db.execute("""CREATE TABLE IF NOT EXISTS totals (
         day TEXT, metric TEXT, bucket TEXT, n INTEGER,
         PRIMARY KEY(day,metric,bucket)) WITHOUT ROWID""")
+    db.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID")
+    db.execute("CREATE INDEX IF NOT EXISTS receipt_expiry ON receipts(expires)")
+    db.execute("""CREATE TABLE IF NOT EXISTS traffic (
+        minute INTEGER PRIMARY KEY, accepted INTEGER DEFAULT 0, repeated INTEGER DEFAULT 0,
+        rejected INTEGER DEFAULT 0)""")
     return db
 
 
+def traffic(db, outcome):
+    minute = int(time.time() // 60)
+    db.execute("DELETE FROM traffic WHERE minute <= ?", (minute - 1440,))
+    db.execute("INSERT OR IGNORE INTO traffic(minute) VALUES (?)", (minute,))
+    db.execute(f"UPDATE traffic SET {outcome}={outcome}+1 WHERE minute=?", (minute,))
+
+
 def ingest(body, today, ticket=None):
-    match = re.fullmatch(rb"([a-z_]+):([a-zA-Z0-9.]+):([1-9][0-9]{0,4})", body)
+    # The signed prefix identifies one immutable delivery, never an installation.
+    receipt = re.match(rb"^([a-f0-9]{32})/", body)
+    if receipt:
+        body = body[receipt.end():]
+    match = re.fullmatch(rb"([a-z_]+):([a-zA-Z0-9_.]+):([1-9][0-9]{0,4})", body)
     if not match:
         return False
     key, bucket, count = [s.decode("ascii") for s in match.groups()]
@@ -90,20 +127,73 @@ def ingest(body, today, ticket=None):
         db.execute("BEGIN IMMEDIATE")
         if ticket is not None and not protection.reserve(db, ticket):
             return False
+        now = int(time.time())
+        db.execute("DELETE FROM receipts WHERE expires<=?", (now,))
+        if receipt and db.execute("SELECT 1 FROM receipts WHERE id=?", (receipt[1],)).fetchone():
+            traffic(db, "repeated")
+            return True
         if key == "diag":
             if not db.execute("SELECT 1 FROM totals WHERE day=? AND metric='diag' AND bucket=?",
                               (today.isoformat(), bucket)).fetchone():
                 if db.execute("SELECT count(*) FROM totals WHERE day=? AND metric='diag'",
                               (today.isoformat(),)).fetchone()[0] >= 1000:
                     return False
-        db.execute("""INSERT INTO totals VALUES (?,?,?,?)
+        if receipt:
+            db.execute("INSERT INTO receipts VALUES (?,?)", (receipt[1], now + 7 * 86400))
+        rows = [(key, bucket)]
+        if key == "upgrade":
+            rows += [("version", bucket), ("update", "upgraded")]
+        elif key == "stage":
+            rows.append(("update", bucket.partition(".")[0]))
+        elif key == "duration":
+            rows.append(("search_time", bucket.partition(".")[2]))
+        db.executemany("""INSERT INTO totals VALUES (?,?,?,?)
             ON CONFLICT(day,metric,bucket) DO UPDATE SET n=n+excluded.n""",
-                   (today.isoformat(), key, bucket, int(count)))
+            [(today.isoformat(), k, b, int(count)) for k, b in rows])
+        traffic(db, "accepted")
         db.execute("DELETE FROM totals WHERE day < ?", ((today - timedelta(days=364)).isoformat(),))
     return True
 
 
-def dashboard(today, days):
+def diagnostic_panel(db, start, days, query):
+    # Filter before limiting the list, so a rare failure can still be found.
+    params = [start.isoformat()]
+    filters = []
+    fields = []
+    for key, label, pattern in (
+            ("build", "Версия или сборка", r"[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3}[a-z]?(?:[drc][1-9][0-9]{0,8})?"),
+            ("stage", "Этап", r"[a-z]{1,12}"),
+            ("code", "HTTP или Media3", r"[0-9]{3,4}")):
+        value = query.get(key, [""])[0]
+        if not re.fullmatch(pattern, value) or (key == "stage" and value not in diagnostics.STAGES):
+            value = ""
+        if value:
+            if key == "build":
+                filters.append("bucket GLOB ?")
+                params.append(value + (".*" if re.search(r"[drc][0-9]+$", value) else "[drc][0-9]*.*"))
+            elif key == "stage":
+                filters.append("bucket GLOB ?")
+                params.append("*." + value + ".*")
+            else:
+                filters.append("(bucket || '.') GLOB ?")
+                params.append("*." + value + ".*")
+        if key == "stage":
+            options = "".join(f'<option value="{k}" {"selected" if k == value else ""}>{v[0]}</option>'
+                              for k, v in diagnostics.STAGES.items())
+            fields.append(f'<select name="stage" aria-label="Этап"><option value="">Все этапы</option>{options}</select>')
+        else:
+            fields.append(f'<input name="{key}" aria-label="{label}" placeholder="{label}" value="{escape(value)}">')
+    clause = "".join(" AND " + f for f in filters)
+    rows = db.execute("SELECT bucket,sum(n),min(day),max(day) FROM totals WHERE day>=? AND metric='diag' "
+                      + clause + " GROUP BY bucket ORDER BY 2 DESC,4 DESC LIMIT 101", params).fetchall()
+    form = (f'<form method="get" action="/"><input type="hidden" name="days" value="{days}">'
+            + "".join(fields) + f'<button>Найти</button><a href="/?days={days}">Сбросить</a></form>')
+    if len(rows) > 100:
+        form += "<small>Показаны 100 самых частых групп. Уточните фильтр.</small>"
+    return diagnostics.render(rows[:100], form)
+
+
+def dashboard(today, days, query=None):
     start = today - timedelta(days=days - 1)
     groups = {key: {} for key in GROUPS}
     with closing(connect()) as db:
@@ -111,28 +201,52 @@ def dashboard(today, days):
                 "SELECT metric,bucket,sum(n) FROM totals WHERE day>=? AND metric!='diag' GROUP BY metric,bucket ORDER BY 3 DESC",
                 (start.isoformat(),)):
             groups[key][bucket] = n
-        failures = diagnostics.render(db.execute(
-            "SELECT bucket,sum(n),min(day),max(day) FROM totals WHERE day>=? AND metric='diag' "
-            "GROUP BY bucket ORDER BY 2 DESC,4 DESC LIMIT 100", (start.isoformat(),)))
+        failures = diagnostic_panel(db, start, days, query or {})
         launches = dict(db.execute("SELECT day,n FROM totals WHERE metric='actions' AND bucket='launch' AND day>=?",
                                    (start.isoformat(),)))
+        minute = int(time.time() // 60)
+        last = db.execute("SELECT max(minute) FROM traffic WHERE accepted>0").fetchone()[0]
+        accepted, repeated, rejected = db.execute(
+            "SELECT sum(accepted),sum(repeated),sum(rejected) FROM traffic WHERE minute>?", (minute-60,)).fetchone()
+        daily = db.execute("SELECT day,bucket,n FROM totals WHERE metric='version' AND day>=? ORDER BY day DESC,n DESC",
+                           (start.isoformat(),)).fetchall()
+    last_report = datetime.fromtimestamp(last*60, timezone.utc).strftime("%d.%m %H:%M UTC") if last and last > minute-1440 else "нет данных за сутки"
+    unknown = groups["update"].get("upgraded", 0) - sum(groups["upgrade"].values())
+    if unknown > 0:
+        groups["upgrade"]["unknown"] = unknown
+    groups["actions"].pop("search", None)
     cards = []
     for key, data in groups.items():
+        if key in ("duration", "stage", "result", "frame_time") and not data:
+            continue
         name, labels = GROUPS[key]
         rows = ""
         total = sum(data.values())
-        maximum = total if key == "device" else max(data.values(), default=1)
+        shares = key in ("version", "device", "region", "android", "load_time", "search_time", "frame_time", "source")
+        maximum = total if shares else max(data.values(), default=1)
         for bucket, n in data.items():
             label = escape(labels.get(bucket, bucket))
+            if key in ("result", "duration"):
+                source, value = bucket.split(".")
+                label = SOURCES[source] + " · " + (RESULTS if key == "result" else BANDS)[value]
+            if key == "stage":
+                stage, _, version = bucket.partition(".")
+                label = version + " · " + GROUPS["update"][1][stage]
             if key == "region" and bucket in FLAGS:
                 label = f'<img class="flag" alt="" width="24" height="18" src="data:image/svg+xml;base64,{FLAGS[bucket]}">{label}'
             value = f"{n:,}"
-            if key == "device":
+            if shares:
                 share = f"{100 * n / total:.1f}".replace(".", ",")
                 value += f" · {share} %"
             rows += f'<div class="row"><span>{label}</span><b>{value}</b></div><meter value="{n}" max="{maximum}"></meter>'
         if key == "device" and total:
             rows += f"<small>Всего за период — {total:,}. Тип определён приблизительно. Один отчёт на установку, включая ранее установленные копии после обновления.</small>"
+        if key == "version" and total:
+            rows += "<small>Отчёты за период. При смене версии учитываются обе.</small>"
+            daily_peak = max(n for _, _, n in daily)
+            rows += "<details><summary>По дням · UTC</summary>" + "".join(
+                f'<div class="row"><span>{day} · {escape(v)}</span><b>{n}</b></div>'
+                f'<meter value="{n}" max="{daily_peak}"></meter>' for day, v, n in daily) + "</details>"
         cards.append(f'<section><h2>{name}</h2>{rows or "<small>Нет отчётов</small>"}</section>')
     bars = ""
     peak = max(launches.values(), default=1)
@@ -141,8 +255,9 @@ def dashboard(today, days):
         n = launches.get(day.isoformat(), 0)
         bars += f'<div title="{day} · {n}" style="height:{max(2, n*100/peak)}%"></div>'
     summary = [("Запуски", sum(launches.values())), ("Поиски", sum(groups["source"].values())),
-               ("Обновились¹", groups["update"].get("upgraded", 0)), ("Сбои²", sum(groups["errors"].values()))]
-    return TEMPLATE.format(cards="".join(cards), bars=bars, start=start, end=today, failures=failures,
+               ("Обновились¹", groups["update"].get("upgraded", 0)), ("Ошибки²", sum(groups["errors"].values()) + groups["update"].get("failed", 0))]
+    return TEMPLATE.format(last_report=last_report, accepted=accepted or 0, repeated=repeated or 0,
+        rejected=rejected or 0, days=days, cards="".join(cards), bars=bars, start=start, end=today, failures=failures,
         summary="".join(f"<article>{label}<strong>{n:,}</strong></article>" for label, n in summary),
         filters="".join(f'<a aria-current="{str(days == period).lower()}" href="/?days={period}">{period} дн.</a>'
                         for period in (1, 7, 30, 90))).encode()
@@ -219,7 +334,7 @@ def app(env, respond):
         return password_page(env, respond)
     if route == ("POST", "/v1/count"):
         size = env.get("CONTENT_LENGTH") or ""
-        if env.get("CONTENT_TYPE") != "application/octet-stream" or not size.isdigit() or not 0 < int(size) <= 160:
+        if env.get("CONTENT_TYPE") != "application/octet-stream" or not size.isdigit() or not 0 < int(size) <= 192:
             respond("400 Bad Request", [])
             return []
         body = env["wsgi.input"].read(int(size))
@@ -228,11 +343,15 @@ def app(env, respond):
             respond("401 Unauthorized", [])
             return []
         ok = ingest(body, today, ticket)
+        if not ok:
+            with closing(connect()) as db, db:
+                traffic(db, "rejected")
         respond("204 No Content" if ok else "400 Bad Request", [])
         return []
     if route == ("GET", "/"):
-        days = {f"days={n}": n for n in (1, 7, 30, 90)}.get(env["QUERY_STRING"], 7)
-        page = dashboard(today, days)
+        query = parse_qs(env["QUERY_STRING"])
+        days = {str(n): n for n in (1, 7, 30, 90)}.get(query.get("days", [""])[0], 7)
+        page = dashboard(today, days, query)
         respond("200 OK", [("Content-Type", "text/html; charset=utf-8")])
         return [page]
     respond("404 Not Found", [])

@@ -1,7 +1,6 @@
 package ru.movieq.tv
 
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasText
@@ -97,7 +96,8 @@ class RuTrackerAvailabilityUiTest {
         compose.onNodeWithText("Пройти проверку").assertIsEnabled().performTouchInput { click() }
         compose.runOnIdle { assertEquals(1, challengeRequests) }
         compose.onNodeWithText("Все запросы").assertIsEnabled().performClick()
-        compose.onNodeWithText("Очистить историю").assertIsNotEnabled().performTouchInput { click() }
+        compose.onNodeWithText("Очистить историю").assertIsEnabled().performClick()
+        compose.onNodeWithText("Отмена").performClick()
         compose.onNodeWithText("Закрыть").performClick()
         val history = compose.onNode(hasText(query) and !hasTestTag("search-input"))
         history.assertDoesNotExist()

@@ -249,11 +249,7 @@ internal class HdRezkaRemoteControls(
                         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (!changingStream && (firstPress || event.eventTime - lastSeekTickAt >= SEEK_REPEAT_INTERVAL_MS)) {
                                 val forward = key == KeyEvent.KEYCODE_DPAD_RIGHT
-                                val delta = if (forward) HDREZKA_SEEK_STEP else -HDREZKA_SEEK_STEP
-                                skip(delta)?.let { position ->
-                                    lastSeekTickAt = event.eventTime
-                                    quickSeekFeedback = QuickSeekFeedback(forward, position)
-                                }
+                                if (quickSeek(forward)) lastSeekTickAt = event.eventTime
                             }
                         }
                         else -> if (firstPress) open(adjustments = key == KeyEvent.KEYCODE_DPAD_DOWN)
@@ -347,6 +343,13 @@ internal class HdRezkaRemoteControls(
 
     private fun canSeek() = player.isCurrentMediaItemSeekable && player.duration > 0 &&
         player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+
+    fun quickSeek(forward: Boolean): Boolean {
+        val position = skip(if (forward) HDREZKA_SEEK_STEP else -HDREZKA_SEEK_STEP) ?: return false
+        seekTarget = null
+        quickSeekFeedback = QuickSeekFeedback(forward, position)
+        return true
+    }
 
     private fun skip(delta: Long): Long? {
         if (!canSeek()) return null

@@ -18,26 +18,103 @@ class DiagnosticDeliveryTest {
         }
     }
 
-    @Test fun deviceRetriesUntilAcknowledgedAndSurvivesUpgrade() {
-        org.junit.Assume.assumeTrue(BuildConfig.REPORT_KEY.isNotEmpty())
+    private val version = BuildConfig.VERSION_NAME.substringBefore('-')
+
+    @Test fun deviceRetriesIndependentlyAndReusesReceipt() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val p = app.getSharedPreferences("device_fixture", 0)
-        val reports = mutableListOf<String>()
+        val isolated = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int) = p
+        }
+        val reports = LinkedBlockingQueue<String>()
         val previous = Metrics.post
-        p.edit().clear().commit()
+        p.edit().clear().putLong("last", TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis())).commit()
         try {
             Metrics.post = { request ->
                 reports.add(Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8())
-                if (reports.size == 1) 503 else 204
+                503
             }
-            Metrics.reportDevice(p, app)
-            assertTrue(p.all.isEmpty())
-            Metrics.reportDevice(p, app)
-            assertEquals(mapOf("deviceReported" to true), p.all)
+            Metrics.start(isolated, false)
+            val first = requireNotNull(reports.poll(3, TimeUnit.SECONDS))
+            assertTrue(first.matches(Regex("[a-f0-9]{32}/device:(phone|tablet|tv|box|tvunknown|other):1")))
+            await { p.contains("retry_DEVICE") }
+            assertFalse(p.getBoolean("deviceReported", false))
+            p.edit().remove("DEVICE").commit()
+            Metrics.post = { request ->
+                reports.add(Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8())
+                204
+            }
+            kotlinx.coroutines.runBlocking { Metrics.retry(isolated) }
+            assertEquals(first, reports.poll(2, TimeUnit.SECONDS))
+            assertTrue(p.getBoolean("deviceReported", false))
             p.edit().putInt("version", BuildConfig.VERSION_CODE - 1).commit()
-            Metrics.reportDevice(p, app)
-            assertEquals(2, reports.size)
-            assertTrue(reports.all { it.matches(Regex("device:(phone|tablet|tv|box|tvunknown|other):1")) })
+            Metrics.start(isolated, false)
+            assertEquals("upgrade:$version:1", reports.poll(2, TimeUnit.SECONDS)?.substringAfter('/'))
+            await { !p.contains("upgrade:$version") }
+            assertTrue(reports.isEmpty())
+        } finally {
+            Metrics.post = previous
+            p.edit().clear().commit()
+        }
+    }
+
+    private fun await(condition: () -> Boolean) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 3000
+        while (!condition() && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(20)
+        assertTrue(condition())
+    }
+
+    @Test fun newDayUpgradeSendsOneVersionEvenIfDailyRequestsFail() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val p = app.getSharedPreferences("daily_fixture", 0)
+        val isolated = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int) = p
+        }
+        val reports = LinkedBlockingQueue<String>()
+        val previous = Metrics.post
+        p.edit().clear().putInt("version", BuildConfig.VERSION_CODE - 1).commit()
+        try {
+            Metrics.post = { request ->
+                val body = Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8().substringAfter('/')
+                reports.add(body)
+                if (body.startsWith("region:") || body.startsWith("android:")) 503 else 204
+            }
+            Metrics.start(isolated, true)
+            await { p.getBoolean("deviceReported", false) && p.contains("retry_DAILY") &&
+                !p.contains("upgrade:$version") && !p.contains("actions:launch") }
+            assertEquals(1, reports.count { it == "upgrade:$version:1" })
+            assertFalse(reports.any { it.startsWith("version:") })
+            assertTrue(p.all.keys.any { it.startsWith("android:") })
+            assertTrue("actions:launch:1" in reports)
+        } finally {
+            Metrics.post = previous
+            p.edit().clear().commit()
+        }
+    }
+
+    @Test fun twoPendingUpgradesPreserveTargetsAndBadCounterDoesNotBlockOthers() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val p = app.getSharedPreferences("multi_fixture", 0)
+        val isolated = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int) = p
+        }
+        val reports = LinkedBlockingQueue<String>()
+        val previous = Metrics.post
+        p.edit().clear().putBoolean("deviceReported", true)
+            .putLong("last", TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()))
+            .putInt("version", BuildConfig.VERSION_CODE - 1).putInt("upgrade:1.0.0", 1)
+            .putInt("stage:start.1.0.0", 1).putInt("stage:done.1.0.0", 1).commit()
+        try {
+            Metrics.post = { request ->
+                val body = Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8().substringAfter('/')
+                reports.add(body)
+                if (body.startsWith("stage:start")) 400 else 204
+            }
+            Metrics.start(isolated, false)
+            await { queuedCounters(p.all).isEmpty() }
+            assertEquals(setOf("upgrade:1.0.0:1", "upgrade:$version:1", "stage:start.1.0.0:1",
+                "stage:done.1.0.0:1"), reports.toSet())
+            assertEquals(4, reports.size)
         } finally {
             Metrics.post = previous
             p.edit().clear().commit()
@@ -54,10 +131,10 @@ class DiagnosticDeliveryTest {
         val reports = LinkedBlockingQueue<String>()
         val previous = Metrics.post
         val today = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis())
-        p.edit().clear().putLong("last", today).commit()
+        p.edit().clear().putBoolean("deviceReported", true).putLong("last", today).commit()
         try {
             Metrics.post = { request ->
-                val body = Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8()
+                val body = Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8().substringAfter('/')
                 if (body.startsWith("errors:")) Metrics.hit(Metric.PLAYER_ERROR)
                 reports.add(body)
                 204
@@ -90,18 +167,18 @@ class DiagnosticDeliveryTest {
         }
         val previous = Metrics.post
         val reports = LinkedBlockingQueue<String>()
-        p.edit().clear().putLong("last", TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()))
+        p.edit().clear().putBoolean("deviceReported", true).putLong("last", TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()))
             .putInt("version", BuildConfig.VERSION_CODE - 1).commit()
         try {
             Metrics.post = { request ->
-                reports.add(Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8())
+                reports.add(Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8().substringAfter('/'))
                 503
             }
             Metrics.start(isolated, false)
-            assertEquals("update:upgraded:1", reports.poll(2, TimeUnit.SECONDS))
+            assertEquals("upgrade:$version:1", reports.poll(2, TimeUnit.SECONDS))
             Metrics.start(isolated, false)
             assertNull(reports.poll(1, TimeUnit.SECONDS))
-            assertEquals(1, p.getInt("update:upgraded", 0))
+            assertEquals(1, p.getInt("upgrade:$version", 0))
             assertEquals(60_000L, p.getLong("retry_UPGRADE", 0))
         } finally {
             Metrics.post = previous
@@ -119,12 +196,12 @@ class DiagnosticDeliveryTest {
         val reports = LinkedBlockingQueue<String>()
         val previous = Metrics.post
         val today = TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis())
-        p.edit().clear().putLong("last", today).commit()
+        p.edit().clear().putBoolean("deviceReported", true).putLong("last", today).commit()
         try {
             Metrics.post = { request ->
                 val body = Buffer()
                 requireNotNull(request.body).writeTo(body)
-                reports.add(body.readUtf8())
+                reports.add(body.readUtf8().substringAfter('/'))
                 204
             }
             Metrics.start(isolated, false)
@@ -137,10 +214,10 @@ class DiagnosticDeliveryTest {
             assertTrue(reports.isEmpty())
             p.edit().putLong("last", today).putInt("version", BuildConfig.VERSION_CODE - 1).commit()
             Metrics.start(isolated, false)
-            assertEquals("update:upgraded:1", reports.poll(2, TimeUnit.SECONDS))
+            assertEquals("upgrade:$version:1", reports.poll(2, TimeUnit.SECONDS))
             Metrics.start(isolated, false)
             val deadline = android.os.SystemClock.elapsedRealtime() + 8000
-            while (p.all.keys.any { it.startsWith("diag:") || it == "update:upgraded" } &&
+            while (p.all.keys.any { it.startsWith("diag:") || it == "upgrade:$version" } &&
                 android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(25)
             val crash = reports.single { it.startsWith("diag:") }
             assertTrue(crash.contains(".crash.timeout.0.0."))

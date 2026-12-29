@@ -50,6 +50,37 @@ class StatsTest(unittest.TestCase):
         self.assertIn('2 · 66,7 %</b></div><meter value="2" max="3"', page)
         self.assertIn("1 · 25,0 %", d.dashboard(day, 7).decode())
 
+    def test_upgrade_with_lost_ack_and_legacy_event(self):
+        day = date.today()
+        body = b"a"*32 + b"/upgrade:1.3.1b:1"
+        for _ in range(2):
+            token = protection.verify_report(body, self.signed(body))
+            self.assertTrue(d.ingest(body, day, token))
+        self.assertTrue(d.ingest(b"update:upgraded:1", day))
+        self.assertTrue(d.ingest(b"version:1.3.0:1", day))
+        with closing(d.connect()) as db:
+            self.assertEqual(dict(db.execute("SELECT bucket,n FROM totals WHERE metric='version'")),
+                             {"1.3.0":1, "1.3.1b":1})
+            self.assertEqual(db.execute("SELECT sum(accepted),sum(repeated) FROM traffic").fetchone(), (3,1))
+        page = d.dashboard(day, 1).decode()
+        self.assertIn("Обновились¹<strong>2", page)
+        self.assertIn("Версия неизвестна</span><b>1", page)
+        self.assertNotIn("Версия неизвестна", d.dashboard(day + timedelta(days=1), 1).decode())
+        self.assertFalse(d.ingest(b"upgrade:1.3.1b:2", day))
+
+    def test_new_and_legacy_counters(self):
+        day = date.today()
+        for body in (b"source:HD_REZKA:3", b"result:HDREZKA.empty:1", b"duration:HDREZKA.fast:2",
+                     b"stage:failed.1.3.1b:2", b"frame_time:long:1", b"actions:handoff:1"):
+            self.assertTrue(d.ingest(body, day))
+        for bad in (b"stage:upgraded.1.2.3:1", b"stage:failed.bad:1", b"result:secret.empty:1",
+                    b"source:HD_REZKA_user:1", b"duration:HTML.secret:1"):
+            self.assertFalse(d.ingest(bad, day))
+        page = d.dashboard(day, 7).decode()
+        for label in ("Поиски<strong>3", "Ошибки²<strong>2", "HDRezka · Пусто",
+                      "1.3.1b · Сбой загрузки", "HDRezka · До 1 с"):
+            self.assertIn(label, page)
+
     def test_replay(self):
         body = b"actions:launch:1"
         header = self.signed(body)
@@ -83,6 +114,18 @@ class StatsTest(unittest.TestCase):
             self.assertIn("Media3 2004", page)
             self.assertIn("resolve_diagnostic.py", page)
             self.assertNotIn("resolve_diagnostic.py", d.dashboard(d.datetime.now(d.timezone.utc).date() + timedelta(days=8), 7).decode())
+
+    def test_filters_before_limit(self):
+        day = date.today()
+        for n in range(101):
+            self.assertTrue(d.ingest(f"diag:1.3.10r18.crash.other.0.0.abcdef01x{n}:2".encode(), day))
+        self.assertTrue(d.ingest(b"diag:1.3.1br17.player.http.403.2004:1", day))
+        self.assertIn("100 самых частых", d.dashboard(day, 1).decode())
+        for field, term in (("build","1.3.1b"), ("build","1.3.1br17"), ("stage","player"), ("code","403"), ("code","2004")):
+            page = d.dashboard(day, 1, {field:[term]}).decode()
+            self.assertIn("Media3 2004", page)
+            self.assertNotIn("100 самых частых", page)
+        self.assertNotIn("Media3 2004", d.dashboard(day, 1, {"build":["1.3.1"]}).decode())
 
     def test_source_lists(self):
         import json
@@ -189,7 +232,7 @@ class StatsTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT * FROM totals ORDER BY metric").fetchall(),
                                  [(day.isoformat(), "actions", "search", 7), (day.isoformat(), "region", "RU", 1)])
             page = d.dashboard(day, 7).decode()
-            self.assertIn(f'data:image/svg+xml;base64,{d.FLAGS["RU"]}">Россия</span><b>1</b>', page)
+            self.assertIn(f'data:image/svg+xml;base64,{d.FLAGS["RU"]}">Россия</span><b>1 · 100,0 %</b>', page)
             d.ingest(b"actions:launch:1", day + timedelta(days=365))
             with closing(d.connect()) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM totals").fetchone()[0], 1)
@@ -201,8 +244,8 @@ class StatsTest(unittest.TestCase):
         self.assertTrue(d.ingest(b"region:BY:1", day))
         self.assertTrue(d.ingest(b"region:KZ:1", day - timedelta(days=7)))
         page = d.dashboard(day, 7).decode()
-        self.assertIn('>Россия</span><b>5</b>', page)
-        self.assertIn(f'data:image/svg+xml;base64,{d.FLAGS["BY"]}">Беларусь</span><b>1</b>', page)
+        self.assertIn('>Россия</span><b>5 · 83,3 %</b>', page)
+        self.assertIn(f'data:image/svg+xml;base64,{d.FLAGS["BY"]}">Беларусь</span><b>1 · 16,7 %</b>', page)
         self.assertNotIn("Другие", page)
         self.assertNotIn("Казахстан", page)
-        self.assertIn(">Казахстан</span><b>1</b>", d.dashboard(day, 30).decode())
+        self.assertIn(">Казахстан</span><b>1 · 14,3 %</b>", d.dashboard(day, 30).decode())
