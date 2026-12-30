@@ -46,6 +46,7 @@ GROUPS = {
     "source": ("Поисковые запросы", {"HTML": "RuTracker", "RUTOR": "Rutor", "JACRED": "JacRed", "HD_REZKA": "HDRezka"}),
     "upgrade": ("Обновились до версии", {"unknown": "Версия неизвестна"}),
     "stage": ("Этапы по целевой версии", {}),
+    "playback": ("HDRezka · восстановление", {}),
     "result": ("Итоги поиска по источникам", {}),
     "duration": ("Успешные поиски по времени", {}),
     "frame_time": ("До первого кадра HDRezka", BANDS),
@@ -81,6 +82,10 @@ def valid(key, bucket, count):
         return count == 1 and bucket in REGIONS
     if key == "android":
         return count == 1 and bucket in {str(n) for n in range(6, 21)}
+    if key == "playback":
+        operation, _, rest = bucket.partition(".")
+        event, _, version = rest.partition(".")
+        return operation in diagnostics.OPERATIONS and event in diagnostics.EVENTS and valid("version", version, 1)
     if key == "stage":
         stage, _, version = bucket.partition(".")
         return stage in GROUPS["update"][1] and stage != "upgraded" and valid("version", version, 1)
@@ -157,37 +162,56 @@ def ingest(body, today, ticket=None):
 
 def diagnostic_panel(db, start, days, query):
     # Filter before limiting the list, so a rare failure can still be found.
-    params = [start.isoformat()]
+    params = [start.isoformat(), (start + timedelta(days=days - 1)).isoformat()]
     filters = []
     fields = []
     for key, label, pattern in (
             ("build", "Версия или сборка", r"[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3}[a-z]?(?:[drc][1-9][0-9]{0,8})?"),
             ("stage", "Этап", r"[a-z]{1,12}"),
-            ("code", "HTTP или Media3", r"[0-9]{3,4}")):
+            ("code", "HTTP или Media3", r"[0-9]{3,4}"),
+            ("api", "Android API", r"[0-9]{2}"),
+            ("device", "Устройство", r"[a-z]{2,9}"),
+            ("cause", "Причина", r"[a-z]{2,12}")):
         value = query.get(key, [""])[0]
-        if not re.fullmatch(pattern, value) or (key == "stage" and value not in diagnostics.STAGES):
+        choices = {"stage": diagnostics.STAGES, "device": diagnostics.DEVICES, "cause": diagnostics.CAUSES}.get(key)
+        if not re.fullmatch(pattern, value) or (choices and value not in choices):
             value = ""
         if value:
             if key == "build":
                 filters.append("bucket GLOB ?")
                 params.append(value + (".*" if re.search(r"[drc][0-9]+$", value) else "[drc][0-9]*.*"))
-            elif key == "stage":
+            elif key == "api":
                 filters.append("bucket GLOB ?")
-                params.append("*." + value + ".*")
+                params.append("*.e" + value + ".*")
+            elif key == "device":
+                filters.append("bucket GLOB ?")
+                params.append("*.e??." + value + ".*")
+            elif key in ("stage", "cause"):
+                # Context tags can coincide with a stage name, such as jacred or rutor.
+                db.create_function("diagnostic_field", 2, lambda bucket, index: bucket.split(".")[index])
+                filters.append("diagnostic_field(bucket, ?) = ?")
+                params.extend((3 if key == "stage" else 4, value))
             else:
                 filters.append("(bucket || '.') GLOB ?")
                 params.append("*." + value + ".*")
-        if key == "stage":
+        if key in ("device", "cause"):
+            options = "".join(f'<option value="{k}" {"selected" if k == value else ""}>{v}</option>'
+                              for k, v in choices.items())
+            fields.append(f'<select name="{key}" aria-label="{label}"><option value="">{label}</option>{options}</select>')
+        elif key == "stage":
             options = "".join(f'<option value="{k}" {"selected" if k == value else ""}>{v[0]}</option>'
                               for k, v in diagnostics.STAGES.items())
             fields.append(f'<select name="stage" aria-label="Этап"><option value="">Все этапы</option>{options}</select>')
         else:
             fields.append(f'<input name="{key}" aria-label="{label}" placeholder="{label}" value="{escape(value)}">')
     clause = "".join(" AND " + f for f in filters)
-    rows = db.execute("SELECT bucket,sum(n),min(day),max(day) FROM totals WHERE day>=? AND metric='diag' "
-                      + clause + " GROUP BY bucket ORDER BY 2 DESC,4 DESC LIMIT 101", params).fetchall()
+    where = " FROM totals WHERE day BETWEEN ? AND ? AND metric='diag' " + clause
+    rows = db.execute("SELECT bucket,sum(n),min(day),max(day)" + where
+                      + " GROUP BY bucket ORDER BY 2 DESC,4 DESC LIMIT 101", params).fetchall()
+    total, groups = db.execute("SELECT coalesce(sum(n),0),count(DISTINCT bucket)" + where, params).fetchone()
     form = (f'<form method="get" action="/"><input type="hidden" name="days" value="{days}">'
             + "".join(fields) + f'<button>Найти</button><a href="/?days={days}">Сбросить</a></form>')
+    form += f"<p>Событий по фильтру — {total:,} · групп — {groups:,}</p>"
     if len(rows) > 100:
         form += "<small>Показаны 100 самых частых групп. Уточните фильтр.</small>"
     return diagnostics.render(rows[:100], form)
@@ -223,6 +247,25 @@ def summary_cards(groups, previous):
     return "".join(cards)
 
 
+def playback_summary(data):
+    grouped = {}
+    for bucket, n in data.items():
+        operation, event, version = bucket.split(".", 2)
+        grouped.setdefault((version, operation), {})[event] = n
+    rows = []
+    for (version, operation), counts in sorted(grouped.items(), reverse=True):
+        rows.append(f'<details><summary><b>{escape(version)} · {diagnostics.OPERATIONS[operation]}</b>'
+                    f' · начато {counts.get("start", 0)} · отказов {counts.get("failed", 0)}</summary>')
+        for key, label in diagnostics.EVENTS.items():
+            if key in counts:
+                rows.append(f'<div class="row"><span>{label}</span><b>{counts[key]:,}</b></div>')
+        rows.append("</details>")
+    return ('<section id="playback"><h2>HDRezka · восстановление</h2>'
+            '<small>Операция может включать несколько попыток. Параметры учитываются отдельно от видео. '
+            'Успех видео засчитывается по первому кадру. События могут поступать в разные дни.</small>'
+            + "".join(rows) + "</section>")
+
+
 def dashboard(today, days, query=None):
     start = today - timedelta(days=days - 1)
     groups = {key: {} for key in GROUPS}
@@ -256,6 +299,10 @@ def dashboard(today, days, query=None):
     groups["actions"].pop("search", None)
     cards = []
     for key, data in groups.items():
+        if key == "playback":
+            if data:
+                cards.append(playback_summary(data))
+            continue
         if key in ("duration", "stage", "result", "frame_time") and not data:
             continue
         name, labels = GROUPS[key]

@@ -224,6 +224,9 @@ class SettingsController internal constructor(
         sourceDialogs.reset()
         rutorMirrorsOpen = false
         refreshRutorMirrors()
+        savedInteraction = RuTrackerInteraction(jacRedUrl = cursorPreferences.jacRedUrl)
+        hdRezkaOrigin = sourcePreferences.hdRezkaOrigin
+        hdRezkaOrigins = sourcePreferences.hdRezkaOrigins
         drafts.load()
         val c = FrameLayout(activity).also { container = it }
         val cv = ComposeView(activity).apply {
@@ -558,6 +561,7 @@ class SettingsController internal constructor(
                 false
             },
             onSelect = { address ->
+                ru.movieq.tv.data.network.ServerHealth.rutor.record(address, true)
                 sourcePreferences.selectRutorOrigin(address)
                 refreshRutorMirrors()
                 if (!viewModel.hasSourceCheck(SourceSearchMode.RUTOR)) checkRutorMirror()
@@ -908,6 +912,8 @@ class SettingsController internal constructor(
 
     fun checkTorrServerAvailability(showToast: Boolean = true, restart: Boolean = false, retryLocal: Boolean = false) =
         connectionChecks.checkTorrServer(showToast, restart, retryLocal)
+
+    suspend fun findTrackerBackup(excluded: Set<String>) = connectionChecks.findTrackerBackup(excluded)
 
     fun checkRuTrackerAvailability(showToast: Boolean = true, restart: Boolean = false,
         source: SourceSearchMode = viewModel.selectedSource) =

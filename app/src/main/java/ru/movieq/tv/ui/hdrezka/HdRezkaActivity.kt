@@ -1,5 +1,6 @@
 package ru.movieq.tv.ui.hdrezka
 
+import ru.movieq.tv.data.network.ServerHealth
 import ru.movieq.tv.ui.common.phonePortrait
 import ru.movieq.tv.ui.common.touchInsets
 import androidx.compose.foundation.rememberScrollState
@@ -285,15 +286,21 @@ internal class HdRezkaActivity : ComponentActivity() {
         catalogueOrigin = active
         val mirrors = if (intent.getBooleanExtra("related", false) && preferences.isHdRezkaOriginManuallySelected) listOf(active)
             else listOf(active) + (preferences.hdRezkaOrigins - active)
-        val origins = mirrors.mapNotNull(HdRezkaSite::origin)
+        val ordered = if (preferences.isHdRezkaOriginManuallySelected) mirrors
+            else ServerHealth.rezka.ordered(mirrors) { it }
+        val origins = ordered.mapNotNull(HdRezkaSite::origin)
         lifecycleScope.launch {
             val started = Metrics.search(ru.movieq.tv.data.settings.SourceSearchMode.HD_REZKA)
             results.status = "Ищем фильмы и сериалы…"
             try {
                 var partialStatus: String? = null
-                searchHdRezkaMirrors(origins, results.heading, onAttempt = {
+                searchHdRezkaMirrors(origins, results.heading, health = ServerHealth.rezka, onAttempt = {
                     results.status = "Ищем на " + it.host + "…"
                 }).collect { (mirror, batch) ->
+                    if (titles.isEmpty() && mirror.origin.toString() != active &&
+                        preferences.selectCheckedHdRezkaOrigin(active, mirror.origin.toString())) {
+                        catalogueOrigin = mirror.origin.toString()
+                    }
                     client = mirror
                     if (batch.repeatedPage) {
                         partialStatus = "Неполная выдача · Сайт повторяет одну и ту же страницу"
@@ -432,14 +439,18 @@ internal class HdRezkaActivity : ComponentActivity() {
                     setup.options = it
                 }
             val voices = requested?.let { listOf(it) } ?: options.translations.prefer(setup.translation)
-            val stream = loadStream(options, voices, preferred)
+            val stage = when {
+                requested != null -> "voiceurl"
+                setup.episode != null -> "episodeurl"
+                else -> "lookup"
+            }
+            val stream = streamLookup(stage) { loadStream(options, voices, preferred) }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             setup.translation = stream.translation
             setup.qualities = stream.qualities
             setup.quality = stream.quality
         } catch (error: IOException) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (error !is HdRezkaPremiumRequiredException) Metrics.failure(FailureAt.STREAM, error)
             if (error.isStreamUnavailable()) {
                 setup.notice = STREAM_UNAVAILABLE
                 setup.retryOptions = { selectOptions(setup, requested, preferred) }
@@ -467,6 +478,7 @@ internal class HdRezkaActivity : ComponentActivity() {
                 val qualities = options.load(translation)
                 return HdRezkaStream(translation, qualities, qualities.preferredQuality(preferred))
             } catch (error: IOException) {
+                if (error.isStreamUnavailable()) throw error
                 if (failure == null) failure = error
             }
         }
@@ -493,7 +505,9 @@ internal class HdRezkaActivity : ComponentActivity() {
         fun loadEpisode(target: HdRezkaEpisode?): (suspend (HdRezkaStream) -> HdRezkaPlayback)? = target?.let { selectedEpisode ->
             { selected ->
                 val next = setup.optionsFor(client, selectedEpisode)
-                val nextStream = loadStream(next, next.translations.prefer(selected.translation), selected.quality.title)
+                val nextStream = streamLookup("episodeurl") {
+                    loadStream(next, next.translations.prefer(selected.translation), selected.quality.title)
+                }
                 preparePlayback(setup, next, nextStream)
             }
         }
@@ -522,7 +536,7 @@ internal class HdRezkaActivity : ComponentActivity() {
             },
             loadPrevious = loadEpisode(episodes.getOrNull(index - 1)),
             loadNext = loadEpisode(nextEpisode),
-            loadQualities = options.load
+            loadQualities = { voice -> streamLookup("voiceurl") { options.load(voice) } }
         )
     }
 

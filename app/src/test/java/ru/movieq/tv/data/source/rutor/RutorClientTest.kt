@@ -30,11 +30,29 @@ class RutorClientTest {
         assertEquals("rutor.info", response.fallbackHost)
     }
 
+    @Test fun retriesTemporaryFailuresAndUsesWorkingMirrorFirstNextTime() = runBlocking {
+        for (error in listOf(java.net.SocketTimeoutException(), java.net.SocketException("Broken pipe"),
+            ru.movieq.tv.data.network.ApiHttpException(403, "blocked"),
+            ru.movieq.tv.data.network.ApiHttpException(503, "busy"))) {
+            val health = ru.movieq.tv.data.network.ServerHealth()
+            val calls = mutableListOf<String>()
+            repeat(2) {
+                withRutorFallback("https://rutor.info", RutorSite.mirrors, health) {
+                    val host = it.searchUrl("hello").host
+                    calls.add(host)
+                    if (host == "rutor.info") throw error
+                    "ok"
+                }
+            }
+            assertEquals(listOf("rutor.info", "rutor.is", "rutor.is"), calls)
+        }
+    }
+
     @Test fun respectsDeletedMirrorsCustomOriginsAndOtherFailures() = runBlocking {
         suspend fun verifySingleAttempt(origin: String, saved: List<String>, failure: IOException) {
             var attempts = 0
             val result = runCatching {
-                withRutorFallback(origin, saved) {
+                withRutorFallback(origin, saved, ru.movieq.tv.data.network.ServerHealth()) {
                     attempts++
                     throw failure
                 }
@@ -47,7 +65,7 @@ class RutorClientTest {
         val reset = java.net.SocketException("Connection reset")
         verifySingleAttempt("https://rutor.is", listOf("https://rutor.is"), reset)
         verifySingleAttempt("https://custom.example", RutorSite.mirrors, reset)
-        verifySingleAttempt("https://rutor.info", RutorSite.mirrors, java.net.SocketException("Broken pipe"))
+        verifySingleAttempt("https://rutor.info", RutorSite.mirrors, ru.movieq.tv.data.network.ApiHttpException(400, "bad request"))
         verifySingleAttempt("https://rutor.info", RutorSite.mirrors, RutorUnknownPage())
     }
 

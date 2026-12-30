@@ -1493,6 +1493,43 @@ class HdRezkaModeUiTest {
         }
     }
 
+    @Test fun firstSearchRecoversFrom503AndRemembersWorkingDomain() {
+        val sources = SearchSourcePreferences(context)
+        val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
+        val previous = clientField.get(ExternalNetwork)
+        val visited = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.queryParameter("q") == "Проверка") visited.add(request.url.host)
+            val ok = request.url.host == "working.invalid"
+            val body = if (ok) """<div class="b-content__inline_item"><div class="b-content__inline_item-link">
+                <a href="/films/22-film.html">Резервный фильм</a></div></div>""" else ""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (ok) 200 else 503).message("Fixture").body(body.toResponseBody()).build()
+        }.build()
+        try {
+            val settings = MainActivity::class.java.getDeclaredField("settingsController").apply { isAccessible = true }
+                .get(compose.activity) as SettingsController
+            val model = MainActivity::class.java.getDeclaredField("viewModel").apply { isAccessible = true }
+                .get(compose.activity) as MovieQViewModel
+            compose.runOnIdle {
+                settings.destroyRuTrackerAvailabilityCheck()
+                clientField.set(ExternalNetwork, fixture)
+                sources.selectHdRezkaOrigin("https://working.invalid/", manuallySelected = false)
+                sources.selectHdRezkaOrigin("https://offline.invalid/", manuallySelected = false)
+                context.getSharedPreferences("rutracker_site", Context.MODE_PRIVATE).edit()
+                    .putStringSet("hdrezka_hidden_origins", HdRezkaSite.presetOrigins.toSet()).apply()
+                model.setRuTrackerSiteCheckState(false, true)
+                compose.activity.onSearchRequested("Проверка")
+            }
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Резервный фильм").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(listOf("offline.invalid", "working.invalid"), visited.distinct())
+            assertEquals("https://working.invalid/", sources.hdRezkaOrigin)
+        } finally {
+            clientField.set(ExternalNetwork, previous)
+        }
+    }
+
     @Test fun failedMirrorsDisplayAnErrorInsteadOfANoMatchesMessage() {
         val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
         val previousClient = clientField.get(ExternalNetwork)

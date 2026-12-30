@@ -19,7 +19,8 @@ internal data class HdRezkaEpisode(val season: Int, val number: Int)
 internal data class HdRezkaSubtitle(val title: String, val url: HttpUrl)
 internal data class HdRezkaQuality(
     val title: String, val url: HttpUrl, val requiresPremium: Boolean = false,
-    val subtitles: List<HdRezkaSubtitle> = emptyList()
+    val subtitles: List<HdRezkaSubtitle> = emptyList(),
+    val alternatives: List<HttpUrl> = emptyList()
 )
 
 internal fun List<HdRezkaQuality>.preferredQuality(title: String?): HdRezkaQuality =
@@ -313,9 +314,12 @@ internal object HdRezkaParser {
             val requiresPremium = labelHtml.selectFirst(
                 ".pjs-prem-quality, .prem-quality, img[src*=prem-icon], img[data-src*=prem-icon]"
             ) != null
-            HdRezkaQuality(label, url, requiresPremium)
+            HdRezkaQuality(label, url, requiresPremium, alternatives = urls.distinct() - url)
         }.groupBy { it.title }.values.map { variants ->
-            variants.firstOrNull { !it.requiresPremium } ?: variants.first()
+            val primary = variants.firstOrNull { !it.requiresPremium } ?: variants.first()
+            val urls = variants.filter { it.requiresPremium == primary.requiresPremium }
+                .flatMap { listOf(it.url) + it.alternatives }
+            primary.copy(alternatives = urls.distinct() - primary.url)
         }
         return entries.sortedByDescending { pixels.find(it.title)?.value?.toIntOrNull() ?: 0 }.ifEmpty {
             streamUrl(streams)?.let { listOf(HdRezkaQuality("Качество источника", it)) }.orEmpty()

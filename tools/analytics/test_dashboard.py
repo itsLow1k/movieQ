@@ -36,6 +36,33 @@ class StatsTest(unittest.TestCase):
         msg = f"POST\n/v1/count\n{minute}\n{nonce}\n".encode() + body
         return f"v1.{minute}.{nonce}." + hmac.digest(bytes(32), msg, "sha256").hex()
 
+    def test_extended_diagnostics_and_recovery(self):
+        day = date.today()
+        report = b"diag:1.3.4r20.player.io.0.3001.e35.tv.main.active.hlsend.popen.lhnx20s.abcdef01x55:1"
+        for body in (report, b"diag:1.3.4r20.auth.dns.0.0.e30.phone.worker.boot.load:1",
+                     b"playback:open.start.1.3.4:3", b"playback:open.recovered.1.3.4:1",
+                     b"playback:open.failed.1.3.4:1"):
+            self.assertTrue(d.ingest(body, day))
+        for bad in (report.replace(b"tv.", b"model."), report.replace(b"hlsend", b"secret"),
+                    report.replace(b"lhnx20s", b"1234567"), b"playback:open.private.1.3.4:1"):
+            self.assertFalse(d.ingest(bad, day))
+        for key, value in (("device", "tv"), ("api", "35"), ("cause", "io"), ("code", "3001")):
+            page = d.dashboard(day, 1, {key: [value]}).decode()
+            self.assertIn("Android API 35", page)
+            self.assertNotIn("Android API 30", page)
+            self.assertIn("резервных ссылок — 2", page)
+            self.assertIn("HLS завершился до готовности", page)
+            self.assertIn("Восстановлено</span><b>1", page)
+            self.assertIn("начато 3 · отказов 1", page)
+
+    def test_stage_filter_does_not_match_another_stages_context(self):
+        day = date.today()
+        self.assertTrue(d.ingest(b"diag:1.3.4r20.probe.dns.0.0.e34.box.main.boot.jacred:8", day))
+        self.assertTrue(d.ingest(b"diag:1.3.4r20.jacred.http.503.0:2", day))
+        page = d.dashboard(day, 1, {"stage": ["jacred"]}).decode()
+        self.assertIn("Событий по фильтру — 2 · групп — 1", page)
+        self.assertNotIn("Android API 34", page)
+
     def test_installation_shares(self):
         day = date(2026, 12, 28)
         for bucket in ("phone", "tablet", "tv", "box", "tvunknown", "other"):

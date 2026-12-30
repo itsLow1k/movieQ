@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.auth
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import ru.movieq.tv.ui.common.isTouchDevice
 import android.annotation.SuppressLint
 import androidx.core.net.toUri
@@ -88,6 +90,7 @@ class AuthWebViewController(
         val view = try {
             WebView(activity).also { webView = it }
         } catch (e: Throwable) {
+            Metrics.failure(FailureAt.AUTH, e, point = "create")
             AppErrorLogger.log(TAG, "Failed to create auth WebView", e)
             webContainer = null
             Toast.makeText(activity, "Не удалось открыть WebView для входа: ${e.localizedMessage ?: e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
@@ -227,6 +230,7 @@ class AuthWebViewController(
             if (challengeSite == null) credentials = withContext(Dispatchers.IO) {
                 runCatching { sessionRepository.getRuTrackerCredentialsAsync() }
                     .getOrElse { error ->
+                        Metrics.failure(FailureAt.AUTH, error, point = "credentials")
                         AppErrorLogger.log(TAG, "Cannot load RuTracker credentials", error)
                         Log.w(TAG, "Cannot load RuTracker credentials", error)
                         SessionRepository.RuTrackerCredentials()
@@ -242,6 +246,7 @@ class AuthWebViewController(
                 throw e
             } catch (e: Exception) {
                 if (webView !== view) return@launch
+                Metrics.failure(FailureAt.AUTH, e, point = "load")
                 AppErrorLogger.log(TAG, "Failed to open login page", e)
                 Toast.makeText(activity, "Ошибка открытия страницы входа: ${e.localizedMessage ?: e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
                 close(false)
@@ -395,6 +400,7 @@ class AuthWebViewController(
             }
         }.onFailure {
             inspectionGuard.complete(request)
+            Metrics.failure(FailureAt.AUTH, it, point = "inspect")
             AppErrorLogger.log(TAG, "Cannot inspect login page", it)
         }
     }
@@ -405,6 +411,7 @@ class AuthWebViewController(
             credentials = withContext(Dispatchers.IO) {
                 runCatching { sessionRepository.getRuTrackerCredentialsAsync() }
                     .getOrElse { error ->
+                        Metrics.failure(FailureAt.AUTH, error, point = "credentials")
                         AppErrorLogger.log(TAG, "Cannot reload RuTracker credentials", error)
                         Log.w(TAG, "Cannot reload RuTracker credentials", error)
                         credentials
@@ -430,6 +437,7 @@ class AuthWebViewController(
         runCatching {
             view.evaluateJavascript(script, null)
         }.onFailure { error ->
+            Metrics.failure(FailureAt.AUTH, error, point = "prefill")
             AppErrorLogger.log(TAG, "RuTracker login prefill failed", error)
             Log.w(TAG, "RuTracker login prefill failed", error)
         }

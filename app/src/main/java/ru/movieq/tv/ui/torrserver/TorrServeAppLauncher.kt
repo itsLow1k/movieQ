@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.torrserver
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.drawable.InsetDrawable
@@ -81,6 +83,7 @@ internal class TorrServeAppLauncher(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Metrics.failure(FailureAt.TORRAPP, error, point = "fetch")
                 AppErrorLogger.log("TorrServeAppLauncher", "Cannot download TorrServe APK", error)
                 val message = if (error is IllegalStateException) error.message else null
                 showInstallError("Не удалось подготовить TorrServe", message ?: "Проверьте подключение к GitHub и повторите загрузку.")
@@ -154,6 +157,7 @@ internal class TorrServeAppLauncher(
         launch(intent)
         true
     } catch (error: RuntimeException) {
+        Metrics.failure(FailureAt.TORRAPP, error, point = "load")
         AppErrorLogger.log("TorrServeAppLauncher", "Cannot open TorrServe action", error)
         false
     }

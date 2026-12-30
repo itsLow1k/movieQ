@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import android.app.Activity
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -59,6 +61,7 @@ internal class SettingsDrafts(
                 cursorPreferences.saveCursorSettingsAsync(settings)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                Metrics.failure(FailureAt.PREFERENCES, error, point = "write")
                 AppErrorLogger.log("SettingsController", "Cannot save cursor settings", error)
                 Toast.makeText(activity, "Не удалось сохранить настройки курсора", Toast.LENGTH_SHORT).show()
             }

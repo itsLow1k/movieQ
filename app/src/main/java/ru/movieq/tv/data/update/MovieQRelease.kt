@@ -29,7 +29,13 @@ import ru.movieq.tv.data.network.readLimitedBytes
 
 internal class UpdateHttpException(val code: Int, message: String) : IllegalStateException(message)
 
+internal class UpdateValidationException(val point: String, message: String) : IllegalStateException(message)
+
 internal object MovieQRelease {
+    private inline fun verifyApk(valid: Boolean, point: String, message: () -> String) {
+        if (!valid) throw UpdateValidationException(point, message())
+    }
+
     const val PACKAGE = "ru.movieq.tv"
     private const val REPOSITORY = "itsLow1k/movieQ"
     private const val APK_LIMIT = 100 * 1024 * 1024L
@@ -175,14 +181,14 @@ internal object MovieQRelease {
         val request = Request.Builder().url(asset.url).build()
         return http.newCall(request).readCancellable { response ->
             requireSuccess(response.code)
-            check(directory.isDirectory || directory.mkdirs()) { "Не удалось подготовить папку обновления." }
+            verifyApk(directory.isDirectory || directory.mkdirs(), "folder") { "Не удалось подготовить папку обновления." }
             val partial = File.createTempFile("movieq-", ".apk", directory)
             try {
                 partial.sink().buffer().use { output ->
                     copyApk(response.body.source(), output, asset, report)
                 }
                 checkPackage(context, partial, asset.version)
-                check(partial.renameTo(apk)) { "Не удалось сохранить APK movieQ." }
+                verifyApk(partial.renameTo(apk), "save") { "Не удалось сохранить APK movieQ." }
                 apk
             } finally {
                 partial.delete()
@@ -207,9 +213,9 @@ internal object MovieQRelease {
                     lastPercent = percent
                 }
             }
-            check(source.exhausted()) { "Размер APK movieQ не соответствует выпуску." }
+            verifyApk(source.exhausted(), "size") { "Размер APK movieQ не соответствует выпуску." }
             report(Progress.Verifying)
-            check(hashingSource.hash.hex() == asset.sha256) { "APK movieQ не прошёл проверку целостности." }
+            verifyApk(hashingSource.hash.hex() == asset.sha256, "hash") { "APK movieQ не прошёл проверку целостности." }
         }
     }
 
@@ -237,14 +243,14 @@ internal object MovieQRelease {
 
     private fun checkPackage(context: Context, apk: File, version: String) {
         val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-        check(info != null && info.packageName == context.packageName && info.versionName == version) {
-            "Скачанный APK не соответствует выпуску movieQ."
+        if (info == null || info.packageName != context.packageName || info.versionName != version) {
+            throw UpdateValidationException("package", "Скачанный APK не соответствует выпуску movieQ.")
         }
-        check(PackageInfoCompat.getLongVersionCode(info) > BuildConfig.VERSION_CODE) {
+        verifyApk(PackageInfoCompat.getLongVersionCode(info) > BuildConfig.VERSION_CODE, "version") {
             "Номер сборки APK должен быть выше установленного."
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            check((info.applicationInfo?.minSdkVersion ?: 0) <= Build.VERSION.SDK_INT) {
+            verifyApk((info.applicationInfo?.minSdkVersion ?: 0) <= Build.VERSION.SDK_INT, "sdk") {
                 "Этому выпуску нужна более новая версия Android."
             }
         }

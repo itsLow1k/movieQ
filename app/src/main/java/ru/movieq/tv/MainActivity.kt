@@ -229,7 +229,8 @@ open class MainActivity : ComponentActivity(),
                 settingsController.showAccount(SourceSearchMode.JACRED)
                 settingsController.showSourceServers()
             }
-        } else if (related && savedInstanceState == null && !intent.getBooleanExtra("skipAutoSearch", false)) {
+        } else if ((related || intent.hasExtra(TRIED_TRACKERS)) && savedInstanceState == null &&
+            !intent.getBooleanExtra("skipAutoSearch", false)) {
             val confirmed = viewModel.searchState.value.query
             lifecycleScope.launch {
                 val ready = kotlinx.coroutines.withTimeoutOrNull(30_000) {
@@ -239,7 +240,10 @@ open class MainActivity : ComponentActivity(),
                 if (confirmed != viewModel.searchState.value.query || isFinishing || settingsController.isShowing() ||
                     searchController.isResultsShowing() || viewModel.cardItem != null) return@launch
                 if (ready != null && ready.ruTrackerSearchAvailable) {
-                    onSearchRequested(confirmed)
+                    val tried = intent.getStringArrayListExtra(TRIED_TRACKERS).orEmpty().toSet()
+                    if (tried.isNotEmpty() && viewModel.selectedSource == SourceSearchMode.HTML) {
+                        searchController.search(confirmed, tried)
+                    } else onSearchRequested(confirmed)
                 }
             }
         }
@@ -718,12 +722,23 @@ open class MainActivity : ComponentActivity(),
         openRuTrackerDomain(site, reopenSettings, showSourceServers)
     }
 
-    private fun openRuTrackerDomain(site: RuTrackerSite, reopenSettings: Boolean, showSourceServers: Boolean) {
+    override suspend fun retryTrackerSearch(query: String, excluded: Set<String>): Boolean {
+        val tried = excluded + appContainer.appPreferences.ruTrackerSite.host
+        val site = settingsController.findTrackerBackup(tried) ?: return false
+        if (isFinishing || isDestroyed || viewModel.selectedSource != SourceSearchMode.HTML ||
+            settingsController.isShowing() || query != viewModel.searchState.value.query.trim()) return false
+        openRuTrackerDomain(site, false, false, ArrayList(tried))
+        return true
+    }
+
+    private fun openRuTrackerDomain(site: RuTrackerSite, reopenSettings: Boolean, showSourceServers: Boolean,
+        tried: ArrayList<String>? = null) {
         if (isFinishing || isDestroyed) return
         appContainer.appPreferences.saveRuTrackerSite(site)
         startActivity(Intent(this, javaClass)
             .putExtra("target", viewModel.selectedSource.name)
-            .putExtra("skipAutoSearch", true)
+            .putExtra("skipAutoSearch", tried == null)
+            .apply { if (tried != null) putStringArrayListExtra(TRIED_TRACKERS, tried) }
             .putExtra(SEARCH_QUERY_STATE, viewModel.searchState.value.query)
             .putExtra(SHOW_ACCOUNT_SETTINGS, reopenSettings)
             .putExtra(SETTINGS_SOURCE, settingsController.editedSource.name)
@@ -843,6 +858,8 @@ open class MainActivity : ComponentActivity(),
         private const val SHOW_ACCOUNT_SETTINGS = "show_account_settings"
         private const val SHOW_SOURCE_SERVERS = "show_source_servers"
         private const val SETTINGS_SOURCE = "settings_source"
+        // Only a restart initiated in this process may automatically replay a home search.
+        private val TRIED_TRACKERS = "tried_trackers_" + java.util.UUID.randomUUID()
         private const val SEARCH_QUERY_STATE = "search_query"
         private const val TORRSERVE_PERMISSION_PENDING = "torrserve_permission_pending"
         private const val STARTUP_SOURCE_CHECK_DELAY_MS = 700L

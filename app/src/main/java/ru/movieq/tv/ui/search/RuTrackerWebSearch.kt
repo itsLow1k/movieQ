@@ -44,6 +44,7 @@ internal class RuTrackerWebSearch(
     interface Callback {
         fun onStatus(inProgress: Boolean, status: String)
         fun onLoadingProgress(pagesDone: Int, pagesTotal: Int, itemsFound: Int)
+        fun onNetworkError(query: String, error: String)
         fun onResults(query: String?, items: List<TorrentItem>, error: String? = null, warning: String? = null)
         fun onChallengeVisibilityChanged(showing: Boolean)
         fun onLoginRequired()
@@ -88,8 +89,12 @@ internal class RuTrackerWebSearch(
         }
         override fun onParseVisibleRequested(view: WebView?, query: String?) = parseVisibleSearchWebView(view, query)
         override fun onClosed(cancelled: Boolean) = onChallengeClosed(cancelled)
+        override fun onNetworkError(query: String?, error: String) {
+            if (query != null && collectedSearchItems.isEmpty() && !initialExtractionAccepted) {
+                callback.onNetworkError(query, error)
+            } else onError(query, error)
+        }
         override fun onError(query: String?, error: String?) {
-            Metrics.failure(FailureAt.WEB, reason = FailureKind.IO)
             finishWithError(query, error ?: "Ошибка загрузки RuTracker")
         }
     })

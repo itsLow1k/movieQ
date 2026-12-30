@@ -28,7 +28,10 @@ internal open class RuTrackerAvailabilityWebViewClient(
     private val inspectionScript = RuTrackerPagePolicy.inspectionScript(site)
     private var navigation = 0L
     private var mainFrameUrl = RuTrackerAvailabilityPolicy.probeUrl(site)
+    var networkError: Throwable? = null
+        private set
     private var httpError: Int? = null
+        private set
     var pendingProblem: String? = null
         private set
 
@@ -44,6 +47,7 @@ internal open class RuTrackerAvailabilityWebViewClient(
         guard.invalidate()
         mainFrameUrl = url
         httpError = null
+        networkError = null
         pendingProblem = null
         if (RuTrackerPagePolicy.isChallengeResponse(url, site)) waitForChallenge(view)
     }
@@ -77,12 +81,22 @@ internal open class RuTrackerAvailabilityWebViewClient(
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
         handler.cancel()
-        if (isCurrent(view) && error.url == mainFrameUrl) finishAfterCallback(view, "Ошибка TLS", null)
+        if (isCurrent(view) && error.url == mainFrameUrl) {
+            networkError = javax.net.ssl.SSLException("TLS")
+            finishAfterCallback(view, "Ошибка TLS", null)
+        }
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame || !isCurrent(view) || request.url.toString() != mainFrameUrl) return
         AppErrorLogger.log("SettingsController", "RuTracker availability WebView main frame error: ${error.errorCode} ${error.description}")
+        networkError = when (error.errorCode) {
+            ERROR_HOST_LOOKUP -> java.net.UnknownHostException()
+            ERROR_CONNECT -> java.net.ConnectException()
+            ERROR_TIMEOUT -> java.net.SocketTimeoutException()
+            ERROR_FAILED_SSL_HANDSHAKE -> javax.net.ssl.SSLException("TLS")
+            else -> java.io.IOException()
+        }
         val problem = when (error.errorCode) {
             ERROR_HOST_LOOKUP -> "Ошибка DNS"
             ERROR_CONNECT -> "Нет соединения"
@@ -98,6 +112,7 @@ internal open class RuTrackerAvailabilityWebViewClient(
     override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
         if (!request.isForMainFrame || !isCurrent(view) || request.url.toString() != mainFrameUrl) return
         httpError = response.statusCode
+        networkError = ru.movieq.tv.data.network.ApiHttpException(response.statusCode, "HTTP")
         if (RuTrackerPagePolicy.isChallengeResponse(mainFrameUrl, site, response.responseHeaders)) {
             waitForChallenge(view)
         }

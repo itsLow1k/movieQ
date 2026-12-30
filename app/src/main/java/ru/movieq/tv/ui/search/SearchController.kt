@@ -46,6 +46,7 @@ class SearchController(
 ) {
     interface Callback {
         fun onTorrentSelected(item: TorrentItem?)
+        suspend fun retryTrackerSearch(query: String, excluded: Set<String>): Boolean = false
         fun onSearchSessionUpdated(cookies: String?, userAgent: String?)
     }
 
@@ -78,6 +79,8 @@ class SearchController(
 
             override fun onLoadingProgress(pagesDone: Int, pagesTotal: Int, itemsFound: Int) =
                 searchResultsView.updateLoadingProgress(pagesDone, pagesTotal, itemsFound)
+
+            override fun onNetworkError(query: String, error: String) = retryWebSearch(query, error)
 
             override fun onResults(query: String?, items: List<TorrentItem>, error: String?, warning: String?) =
                 showSearchResults(query, items, error, warning)
@@ -136,13 +139,16 @@ class SearchController(
         viewModel.setRuTrackerSiteCheckState(false, true, RuTrackerAvailabilityPolicy.LOGIN_REQUIRED, SourceSearchMode.HTML)
     }
 
-    fun search(query: String?) {
+    private var triedTrackers = emptySet<String>()
+
+    fun search(query: String?, excluded: Set<String> = emptySet()) {
         val auth = viewModel.authState.value
         if (!auth.ruTrackerSearchAvailable || webSearch.isChallengeShowing()) return
         if (searchInProgress) { Toast.makeText(activity, "Поиск уже выполняется", Toast.LENGTH_SHORT).show(); return }
         val searchQuery = query?.trim().orEmpty()
         if (searchQuery.isEmpty()) { Toast.makeText(activity, "Введите текст для поиска", Toast.LENGTH_SHORT).show(); return }
         viewModel.setResultsResumable(false)
+        triedTrackers = excluded
         setSearchInProgress(true, "Идёт поиск: $searchQuery ...")
         origins[viewModel.selectedSource] = address(viewModel.selectedSource)
         showSearchLoading(searchQuery)
@@ -196,6 +202,17 @@ class SearchController(
         }
     }
 
+    private fun retryWebSearch(query: String, error: String) {
+        webSearch.cancel()
+        val generation = searchGeneration
+        searchLaunchJob = scope.launch {
+            if (!callback.retryTrackerSearch(query, triedTrackers) && generation == searchGeneration && searchInProgress) {
+                searchLaunchJob = null
+                showSearchResults(query, emptyList(), error)
+            }
+        }
+    }
+
     private fun startApiSearch(query: String) {
         val generation = searchGeneration
         val source = viewModel.selectedSource
@@ -208,8 +225,16 @@ class SearchController(
                     searchRepository.searchApi(source, query, origin, maxPages)
                 }
                 if (generation == searchGeneration && searchInProgress &&
-                    source == viewModel.selectedSource && origin == address(source)) {
+                    source == viewModel.selectedSource &&
+                    (origin == address(source) || result.newOrigin == address(source))) {
                     searchLaunchJob = null
+                    result.newOrigin?.let { selected ->
+                        if (source == SourceSearchMode.RUTOR && selected in addresses.rutorOrigins) {
+                            origins[source] = selected
+                            addresses.selectRutorOrigin(selected)
+                        }
+                        origins[source] = address(source)
+                    }
                     showSearchResults(query, result.items, null, result.warning)
                 }
             } catch (error: CancellationException) { throw error }

@@ -37,6 +37,7 @@ class RutorMirrorOperationsTest {
         val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
         val previousClient = clientField.get(ExternalNetwork)
         val blockOld = AtomicBoolean()
+        val rejectSearch = AtomicBoolean()
         val oldCalls = CountDownLatch(2)
         val cancelled = CountDownLatch(2)
         val release = CountDownLatch(1)
@@ -53,7 +54,9 @@ class RutorMirrorOperationsTest {
             }
             val body = if (old) "<html>Late response</html>" else
                 """<div id="index">Результатов поиска 0<table><tr class="backgr"><td>Название</td></tr></table></div>"""
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+            val status = if (rejectSearch.get() && request.url.host == "rutor.is" &&
+                !request.url.encodedPath.contains("zzmovieqprobe")) 503 else 200
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
                 .body(body.toResponseBody()).build()
         }.build()
         try {
@@ -87,12 +90,29 @@ class RutorMirrorOperationsTest {
                 }
                 scenario.recreate()
                 scenario.onActivity {
-                    assertEquals(SourceSearchMode.RUTOR, (field(it, "viewModel") as MovieQViewModel).selectedSource)
+                    model = field(it, "viewModel") as MovieQViewModel
+                    search = field(it, "searchController") as SearchController
+                    assertEquals(SourceSearchMode.RUTOR, model.selectedSource)
                     assertEquals("https://rutor.is", SearchSourcePreferences(it).rutorOrigin)
+                }
+                compose.waitUntil(10_000) { model.authState.value.ruTrackerSearchAvailable }
+                // A failed search on the newly selected host should switch back without dismissing its own results.
+                blockOld.set(false)
+                rejectSearch.set(true)
+                scenario.onActivity { it.onSearchRequested("Резерв") }
+                compose.waitUntil(10_000) {
+                    sources.rutorOrigin == "https://rutor.info" && !model.searchState.value.inProgress
+                }
+                scenario.onActivity { assertTrue(search.isResultsShowing()) }
+                scenario.recreate()
+                scenario.onActivity {
+                    assertEquals(SourceSearchMode.RUTOR, (field(it, "viewModel") as MovieQViewModel).selectedSource)
+                    assertEquals("https://rutor.info", SearchSourcePreferences(it).rutorOrigin)
                 }
             }
         } finally {
             release.countDown()
+            ru.movieq.tv.data.network.ServerHealth.rutor.record("https://rutor.is", true)
             clientField.set(ExternalNetwork, previousClient)
             sources.selectRutorOrigin(initialMirror)
             preferences.saveSelectedSource(initialSource)

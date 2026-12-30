@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +40,9 @@ internal fun HdRezkaLoginDialog(
             } catch (access: HdRezkaAccessException) {
                 if (access.problem == HdRezkaSite.BROWSER_REQUIRED) onBrowser()
                 else throw access
+            } catch (error: java.io.IOException) {
+                Metrics.failure(FailureAt.AUTH, error, point = "rezka")
+                throw error
             }
         },
         onBrowser = onBrowser,

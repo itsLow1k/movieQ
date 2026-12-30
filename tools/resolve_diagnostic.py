@@ -65,7 +65,8 @@ def main():
     parser.add_argument("--sources", type=Path, default=ROOT / "app/src/main/java")
     args = parser.parse_args()
     match = re.fullmatch(r"diag:([0-9]+\.[0-9]+\.[0-9]+[a-z]?)([drc])([0-9]+)\.([a-z]+)\.([a-z]+)"
-                         r"\.([0-9]+)\.([0-9]+)((?:\.[0-9a-f]{8}x[0-9]{1,6}){1,5})(?::[0-9]+)?",
+                         r"\.([0-9]+)\.([0-9]+)(?:\.e[0-9]{2}\.[a-z]+\.[a-z]+\.[a-z]+\.[a-z]+)?"
+                         r"(?:\.p[a-z]+\.[a-z0-9]{7})?((?:\.[0-9a-f]{8}x[0-9]{1,6}){1,5})(?::[0-9]+)?",
                          args.diagnostic)
     if not match:
         parser.error("Нужен код diag с позициями в программе.")

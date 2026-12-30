@@ -6,6 +6,21 @@ import org.junit.Test
 import ru.movieq.tv.data.network.ApiHttpException
 
 class DiagnosticsTest {
+    @Test fun boundedEnvironmentAndPlaybackNeverIncludeRawText() {
+        val error = java.io.IOException("https://secret.example/private?token=hidden").apply {
+            stackTrace = Array(5) { StackTraceElement("ru.movieq.tv.Player", "load", "Video$it.kt", 999999) }
+        }
+        val context = ".e35.tv.main.active.hlsend.popen.lhnx20s"
+        val key = Diagnostics.key(FailureAt.PLAYER, error, media = 3001, context = context)
+        assertTrue(Diagnostics.valid(key))
+        assertTrue(key.contains(context))
+        assertFalse(key.contains("secret"))
+        assertTrue(key.length <= 145)
+        assertFalse(Diagnostics.valid(key.replace("tv.main", "model.main")))
+        assertFalse(Diagnostics.valid(key.replace("hlsend", "password")))
+        assertFalse(Diagnostics.valid(key.replace("lhnx20s", "private")))
+    }
+
     @Test fun noFreeTextOrPathInReport() {
         val secret = "user@host.invalid/?token=password"
         val error = SocketTimeoutException(secret).apply {

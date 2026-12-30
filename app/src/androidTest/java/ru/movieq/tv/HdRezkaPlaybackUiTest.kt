@@ -239,6 +239,85 @@ class HdRezkaPlaybackUiTest {
         }
     }
 
+    @Test fun malformedHls3001RecoversOnBackup() = exerciseMalformedHls(true)
+
+    @Test fun malformedHls3001ExhaustsEveryServer() = exerciseMalformedHls(false)
+
+    private fun exerciseMalformedHls(workingBackup: Boolean) {
+        val context = compose.activity
+        val voice = HdRezkaTranslation(1, "Оригинал")
+        val backup = ("https://backup.example/" + if (workingBackup) "ok.wav" else "empty.m3u8").toHttpUrl()
+        val quality = HdRezkaQuality("720p", "https://fixture.example/empty.m3u8".toHttpUrl(),
+            alternatives = listOf(backup))
+        val playback = HdRezkaPlayback("Тест HLS", "https://fixture.example/", listOf(voice),
+            HdRezkaStream(voice, listOf(quality), quality)) { listOf(quality) }
+        val empty = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-ENDLIST\n".toByteArray()
+        val sample = wave()
+        val failures = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        lateinit var player: ExoPlayer
+        compose.runOnUiThread {
+            val source = DataSource.Factory { ByteArrayDataSource { uri ->
+                if (uri.lastPathSegment == "ok.wav") sample else empty
+            } }
+            player = ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(source)).build()
+            player.addListener(object : Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    failures.add(error.errorCode)
+                }
+            })
+            context.setContent { HdRezkaPlaybackScreen(playback, player, context.lifecycle) {} }
+        }
+        compose.waitUntil(12_000) {
+            var done = false
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                done = player.currentMediaItem?.localConfiguration?.uri.toString() == backup.toString() &&
+                    (if (workingBackup) player.isPlaying else failures.size >= 2)
+            }
+            done
+        }
+        assertEquals(if (workingBackup) listOf(3001) else listOf(3001, 3001), failures.toList())
+    }
+
+    @Test fun brokenStreamFallsBackAtSavedPosition() {
+        val context = compose.activity
+        val key = "hdrezka-server-fallback-fixture"
+        val progress = HdRezkaProgress(context)
+        val voice = HdRezkaTranslation(1, "Оригинал")
+        val backup = "https://backup.example/ok.wav".toHttpUrl()
+        val quality = HdRezkaQuality("720p", "https://fixture.example/broken.wav".toHttpUrl(),
+            alternatives = listOf(backup))
+        val playback = HdRezkaPlayback("Тест", "https://fixture.example/", listOf(voice),
+            HdRezkaStream(voice, listOf(quality), quality), progressKey = key, continueWatching = true
+        ) { listOf(quality) }
+        val sample = wave(60)
+        val attempted = AtomicBoolean()
+        lateinit var player: ExoPlayer
+        try {
+            progress.save(key, 22_000L, 60_000L)
+            compose.runOnUiThread {
+                val source = ResolvingDataSource.Factory(DataSource.Factory { ByteArrayDataSource(sample) }) { request ->
+                    if (request.uri.host == "fixture.example") {
+                        attempted.set(true)
+                        throw java.io.FileNotFoundException("Missing stream")
+                    }
+                    request
+                }
+                player = ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(source)).build()
+                context.setContent { HdRezkaPlaybackScreen(playback, player, context.lifecycle) {} }
+            }
+            compose.waitUntil(12_000) {
+                var ready = false
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    ready = attempted.get() && player.isPlaying && player.currentPosition >= 22_000L &&
+                        player.currentMediaItem?.localConfiguration?.uri.toString() == backup.toString()
+                }
+                ready
+            }
+        } finally {
+            progress.save(key, 0, 60_000L)
+        }
+    }
+
     @Test fun directContinuationSeeksToSavedPositionWithoutAPrompt() {
         val context = compose.activity
         val key = "hdrezka-direct-continue-fixture"

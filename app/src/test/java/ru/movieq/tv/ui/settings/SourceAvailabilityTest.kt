@@ -102,7 +102,9 @@ class SourceAvailabilityTest {
 
         val result = checkHdRezkaAfterLogin("https://mirror.example/catalog/".toHttpUrl()) { HdRezkaClient(it, http) }
 
-        assertEquals(AvailabilityResult(false, "Ошибка запроса · HTTP 503"), result.status)
+        assertEquals(false, result.status.available)
+        assertEquals("Ошибка запроса · HTTP 503", result.status.problem)
+        assertEquals(503, (result.status.error as ru.movieq.tv.data.source.hdrezka.HdRezkaHttpException).code)
     }
 
     @Test fun workingSearchTakesPrecedenceOverTheHomepageLoginForm() = runBlocking {

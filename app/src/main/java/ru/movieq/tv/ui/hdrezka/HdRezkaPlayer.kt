@@ -128,6 +128,11 @@ internal data class HdRezkaPlayback(
     val loadQualities: suspend (HdRezkaTranslation) -> List<HdRezkaQuality>
 )
 
+private fun HdRezkaStream.withServers(urls: List<okhttp3.HttpUrl>): HdRezkaStream {
+    val replacement = quality.copy(url = urls.first(), alternatives = urls.drop(1))
+    return copy(quality = replacement, qualities = qualities.map { if (it == quality) replacement else it })
+}
+
 private data class PreviousStream(
     val stream: HdRezkaStream, val position: Long, val playback: HdRezkaPlayback, val resumeAfterError: Boolean? = null
 )
@@ -196,6 +201,15 @@ internal fun HdRezkaPlaybackScreen(
     val back = remember { FocusRequester() }
     // ExoPlayer and the stream lookup deadline use the main looper even when UI frames are paused.
     val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
+    val videoServers = remember(player) { ru.movieq.tv.data.network.ServerHealth() }
+    var workingHost by remember(player) { mutableStateOf<String?>(null) }
+    var tryingBackup by remember(player) { mutableStateOf(false) }
+    fun prioritizeServers(candidate: HdRezkaStream): HdRezkaStream {
+        val quality = candidate.quality
+        if (quality.alternatives.isEmpty()) return candidate
+        val urls = (listOf(quality.url) + quality.alternatives).sortedBy { it.host != workingHost }
+        return candidate.withServers(videoServers.ordered(urls) { it.host })
+    }
     var currentPlayback by remember(player) { mutableStateOf(playback) }
     var stream by remember(player) { mutableStateOf(playback.initial) }
     var previous by remember(player) { mutableStateOf<PreviousStream?>(null) }
@@ -264,7 +278,12 @@ internal fun HdRezkaPlaybackScreen(
         }
     }
 
-    fun startMedia(selected: HdRezkaStream, position: Long, resume: Boolean) {
+    var operation by remember(player) { mutableStateOf<PlaybackOperation?>(null) }
+    fun startMedia(selected: HdRezkaStream, position: Long, resume: Boolean, stage: String? = null) {
+        if (stage != null) {
+            operation?.cancel()
+            operation = PlaybackOperation(stage)
+        }
         val label = currentPlayback.title + " · " + selected.quality.title
         val item = MediaItem.Builder().setUri(selected.quality.url.toString())
             .setSubtitleConfigurations(selected.quality.subtitles.mapIndexed { index, subtitle ->
@@ -316,7 +335,9 @@ internal fun HdRezkaPlaybackScreen(
             try {
                 val result = withTimeoutOrNull(remainingSwitchTime()) { load() }
                 if (result == null) {
-                    Metrics.failure(FailureAt.STREAM, reason = FailureKind.TIMEOUT)
+                    val stage = if (loadingEpisode != null) "episodeurl" else "voiceurl"
+                    Metrics.failure(FailureAt.STREAM, reason = FailureKind.TIMEOUT,
+                        playback = playbackContext(stage, 'q', 'u', 'f', 'x', 0, 0, switchTimeoutMs))
                     report("Время ожидания потока истекло")
                 }
                 return result
@@ -326,7 +347,6 @@ internal fun HdRezkaPlaybackScreen(
                 report(error.message.orEmpty())
                 return null
             } catch (error: Exception) {
-                Metrics.failure(FailureAt.STREAM, error)
                 if (!error.isStreamUnavailable()) {
                     report(failure)
                     return null
@@ -344,7 +364,7 @@ internal fun HdRezkaPlaybackScreen(
         }
     }
 
-    fun changeStream(next: HdRezkaStream) {
+    fun changeStream(next: HdRezkaStream, stage: String) {
         if (!failed && next.quality.url == stream.quality.url && next.quality.subtitles == stream.quality.subtitles) {
             if (next.quality.title != stream.quality.title || next.translation != stream.translation) {
                 report("HDRezka вернула тот же поток. Выберите другой вариант.")
@@ -354,8 +374,8 @@ internal fun HdRezkaPlaybackScreen(
         }
         val position = player.currentPosition.coerceAtLeast(0)
         if (!failed) previous = PreviousStream(stream, position, currentPlayback)
-        stream = next
-        startMedia(next, position, resume = false)
+        stream = prioritizeServers(next)
+        startMedia(stream, position, resume = false, stage = stage)
     }
 
     fun selectTranslation(translation: HdRezkaTranslation) {
@@ -371,7 +391,7 @@ internal fun HdRezkaPlaybackScreen(
                 HdRezkaStream(translation, qualities, quality)
             }
             loadingTranslation = null
-            if (next == null) finishSwitch() else changeStream(next)
+            if (next == null) finishSwitch() else changeStream(next, "voice")
         }
     }
 
@@ -398,16 +418,52 @@ internal fun HdRezkaPlaybackScreen(
             // The outgoing stream may have failed while we were resolving the next episode.
             if (!failed) previous = PreviousStream(stream, player.currentPosition.coerceAtLeast(0), currentPlayback, wasPlaying)
             currentPlayback = next
-            stream = next.initial
+            stream = prioritizeServers(next.initial)
             controls.resetTransportSelection()
             val position = next.progressKey?.let(progress::position) ?: 0L
-            startMedia(stream, position, resume = false)
+            startMedia(stream, position, resume = false, stage = "episode")
         }
     }
 
-    fun recoverStream() {
+    fun recoverStream(error: PlaybackException? = null) {
+        val active = operation?.takeUnless { it.finished }
+            ?: PlaybackOperation("playing").also { operation = it }
+        val url = stream.quality.url
+        val format = when (url.encodedPath.substringAfterLast('.').lowercase()) {
+            "m3u8" -> 'h'
+            "mp4" -> 'm'
+            else -> 'o'
+        }
+        val phase = if (!framePending) 'f' else if (mediaReady) 'r' else 'l'
+        val action = if (stream.quality.alternatives.isNotEmpty()) 'n' else if (previous != null) 'b' else 'f'
+        val chain = generateSequence<Throwable>(error) { it.cause }.take(6).toList()
+        val http = chain.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull()?.responseCode ?: 0
+        val point = if (error?.errorCode == 3001 && chain.any {
+                it.message?.startsWith("Loading finished before preparation is complete.") == true
+            }) "hlsend" else "none"
+        Metrics.failure(FailureAt.PLAYER, error, reason = if (error == null) FailureKind.TIMEOUT else null,
+            media = error?.errorCode ?: 0, http = http, point = point,
+            playback = playbackContext(active.stage, phase, format, action, 'x', stream.quality.alternatives.size,
+                active.attempts, SystemClock.elapsedRealtime() - preparingSince))
+        videoServers.record(stream.quality.url.host, false)
+        val alternatives = stream.quality.alternatives
+        if (alternatives.isNotEmpty()) {
+            active.retry()
+            tryingBackup = true
+            val position = player.currentPosition.coerceAtLeast(0)
+            val resume = player.playWhenReady && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (resumeAfterSwitch != null) switchDeadline = SystemClock.elapsedRealtime() + switchTimeoutMs
+            stream = stream.withServers(videoServers.ordered(alternatives) { it.host })
+            startMedia(stream, position, resume)
+            return
+        }
+        active.exhaust()
+        tryingBackup = false
         val old = previous
         if (old == null) {
+            active.fail()
+            Metrics.hit(Metric.PLAYER_ERROR)
             failed = true
             if (loadingTranslation == null && loadingEpisode == null) resumeAfterSwitch = null
             return
@@ -422,13 +478,14 @@ internal fun HdRezkaPlaybackScreen(
             else "Выбранный поток недоступен. Восстановили прежний.")
     }
 
+    var buffering by remember(player) { mutableStateOf(false) }
     // A buffering source may never send READY or an error. Bound both the switch and its rollback.
     val awaitingMedia = resumeAfterSwitch != null && loadingTranslation == null && loadingEpisode == null
-    LaunchedEffect(player, awaitingMedia, previous, switchDeadline) {
-        if (!awaitingMedia) return@LaunchedEffect
-        delay(remainingSwitchTime())
-        if (resumeAfterSwitch != null && player.playbackState == Player.STATE_BUFFERING) {
-            player.stop()
+    LaunchedEffect(player, awaitingMedia, previous, switchDeadline, stream, buffering) {
+        if (!buffering || (!awaitingMedia && !tryingBackup && stream.quality.alternatives.isEmpty())) return@LaunchedEffect
+        delay(if (awaitingMedia) remainingSwitchTime() else switchTimeoutMs)
+        if (player.playbackState == Player.STATE_BUFFERING) {
+            if (stream.quality.alternatives.isEmpty()) player.stop()
             recoverStream()
         }
     }
@@ -443,6 +500,7 @@ internal fun HdRezkaPlaybackScreen(
             override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { speed = parameters.speed }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                buffering = playbackState == Player.STATE_BUFFERING
                 if ((playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) &&
                     loadingTranslation == null && loadingEpisode == null
                 ) {
@@ -452,6 +510,9 @@ internal fun HdRezkaPlaybackScreen(
                 if (playbackState == Player.STATE_READY) {
                     if (!mediaReady) Metrics.videoReady(preparingSince)
                     mediaReady = true
+                    tryingBackup = false
+                    workingHost = stream.quality.url.host
+                    videoServers.record(stream.quality.url.host, true)
                     if (pendingRestart) {
                         if (currentPlayback.progressKey == playback.progressKey) {
                             currentPlayback.progressKey?.let { progress.save(it, 0, player.duration) }
@@ -474,16 +535,14 @@ internal fun HdRezkaPlaybackScreen(
             override fun onRenderedFirstFrame() {
                 if (framePending && preparingSince > 0) {
                     framePending = false
+                    operation?.ready()
                     Metrics.firstFrame(preparingSince)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (!mediaReady) Metrics.hit(Metric.EARLY)
-                Metrics.hit(Metric.PLAYER_ERROR)
-                val http = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
-                Metrics.failure(FailureAt.PLAYER, error, media = error.errorCode, http = http ?: 0)
-                recoverStream()
+                recoverStream(error)
             }
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -500,12 +559,13 @@ internal fun HdRezkaPlaybackScreen(
         onDispose {
             saveProgress()
             lifecycle.removeObserver(observer)
+            operation?.cancel()
             player.removeListener(listener)
             player.release()
         }
     }
     LaunchedEffect(player, startAt) {
-        startAt?.let { startMedia(stream, it, lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+        startAt?.let { startMedia(stream, it, lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED), stage = "open") }
     }
     LaunchedEffect(failed) {
         if (failed) {
@@ -546,7 +606,7 @@ internal fun HdRezkaPlaybackScreen(
             if (resumeAfterSwitch == null) {
                 notice = null
                 pauseForSwitch()
-                changeStream(stream.copy(quality = qualities[it]))
+                changeStream(stream.copy(quality = qualities[it]), "quality")
             }
         })
         add(trackAdjustment(player, tracks, C.TRACK_TYPE_AUDIO, "Звуковая дорожка", trackNames::getTrackName))

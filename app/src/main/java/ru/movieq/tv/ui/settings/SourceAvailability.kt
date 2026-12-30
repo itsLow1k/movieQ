@@ -16,7 +16,7 @@ import ru.movieq.tv.data.source.hdrezka.HdRezkaRenderedPage
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSession
 import okhttp3.HttpUrl
 
-internal data class AvailabilityResult(val available: Boolean?, val problem: String?)
+internal data class AvailabilityResult(val available: Boolean?, val problem: String?, val error: Throwable? = null)
 
 internal data class AddressAvailability<T>(val address: T?, val status: AvailabilityResult)
 
@@ -92,9 +92,9 @@ private suspend fun checkHdRezkaPage(
             }
             throw IOException("Слишком много перенаправлений HDRezka")
         } catch (error: IOException) {
-            AddressAvailability(null, AvailabilityResult(false, error.message ?: "Ошибка соединения"))
+            AddressAvailability(null, AvailabilityResult(false, error.message ?: "Ошибка соединения", error))
         }
-    } ?: AddressAvailability(null, AvailabilityResult(false, "Нет ответа за 9 с"))
+    } ?: AddressAvailability(null, AvailabilityResult(false, "Нет ответа за 9 с", java.net.SocketTimeoutException()))
 
 private suspend fun checkHdRezkaSearch(client: HdRezkaClient): AvailabilityResult = try {
     val matches = client.search("Матрица").firstOrNull()
@@ -105,7 +105,7 @@ private suspend fun checkHdRezkaSearch(client: HdRezkaClient): AvailabilityResul
 } catch (redirect: HdRezkaRedirect) {
     throw redirect
 } catch (error: IOException) {
-    AvailabilityResult(false, error.message ?: "Ошибка соединения")
+    AvailabilityResult(false, error.message ?: "Ошибка соединения", error)
 }
 
 internal suspend fun findAvailableHdRezkaDomain(
@@ -115,6 +115,7 @@ internal suspend fun findAvailableHdRezkaDomain(
     check: suspend (String) -> AddressAvailability<String> = { address ->
         val session = HdRezkaSession(shareBrowserCookies = false)
         checkHdRezkaDomain(address, inspectBrowser = { null }) { HdRezkaClient(it, session = session) }
+            .also { ru.movieq.tv.data.network.ServerHealth.rezka.record(address, it.status.available == true) }
     }
 ): AddressAvailability<String> {
     var restricted: AddressAvailability<String>? = null
@@ -155,12 +156,13 @@ internal suspend fun <T> checkJacRedAddresses(
     profiles: List<T>,
     budgetMs: Long = 15_000L,
     attemptMs: Long = 5_000L,
+    onChecked: (T, AvailabilityResult) -> Unit = { _, _ -> },
     check: suspend (T) -> AvailabilityResult
 ): AddressAvailability<T> {
-    val timeout = AvailabilityResult(false, "Таймаут проверки JacRed")
+    val timeout = AvailabilityResult(false, "Таймаут проверки JacRed", java.net.SocketTimeoutException())
     return withTimeoutOrNull(budgetMs) {
         firstAvailableAddress(profiles, AvailabilityResult(false, "Задайте адрес сервера в настройках")) { profile ->
-            withTimeoutOrNull(attemptMs) { check(profile) } ?: timeout
+            (withTimeoutOrNull(attemptMs) { check(profile) } ?: timeout).also { onChecked(profile, it) }
         }
     } ?: AddressAvailability(null, timeout)
 }

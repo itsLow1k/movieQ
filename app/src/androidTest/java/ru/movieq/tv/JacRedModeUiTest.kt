@@ -303,6 +303,26 @@ class JacRedModeUiTest {
         compose.onNodeWithTag("search-input").assertTextContains("Unchanged")
     }
 
+    @Test fun failedSearchUsesBackupKeyAndKeepsResultsAfterRestart() {
+        awaitHome("Доступен")
+        val backup = JacRedServerProfile("$url/working", "backup-key")
+        val preferences = AppPreferences(context)
+        preferences.saveJacRedServers(listOf(backup))
+        requests.clear()
+        rejectActive = true
+        compose.runOnUiThread { compose.activity.onSearchRequested("fallback") }
+        compose.waitUntil(12_000) {
+            compose.onAllNodesWithText("JacRed fixture 1080p", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val searches = requests.filter { it.contains("query=fallback") }
+        assertEquals(2, searches.size)
+        assertTrue(searches[0].startsWith("GET /api/") && searches[0].contains("X-Api-Key: $key"))
+        assertTrue(searches[1].startsWith("GET /working/api/") && searches[1].contains("X-Api-Key: backup-key"))
+        assertEquals(backup.url, preferences.ruTrackerInteraction.jacRedUrl)
+        compose.activityRule.scenario.recreate()
+        compose.onNodeWithText("JacRed fixture 1080p", substring = true).assertIsDisplayed()
+    }
+
     @Test fun authenticatedJacRedSearchUsesTheSharedResultsScreen() {
         awaitHome("Доступен")
         compose.onNodeWithText("Войти в RuTracker").assertDoesNotExist()

@@ -97,14 +97,14 @@ class MovieQViewModel(
     private val errorMessages = Channel<String>(Channel.BUFFERED)
     val errors = errorMessages.receiveAsFlow()
 
-    private fun launchOperation(message: String, onFailure: () -> Unit = {}, block: suspend () -> Unit) =
+    private fun launchOperation(point: String, message: String, onFailure: () -> Unit = {}, block: suspend () -> Unit) =
         viewModelScope.launch {
             try {
                 storageMutex.withLock { block() }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Metrics.failure(FailureAt.STORAGE, error)
+                Metrics.failure(FailureAt.STORAGE, error, point = point)
                 AppErrorLogger.log("MovieQViewModel", message, error)
                 errorMessages.trySend(message)
                 onFailure()
@@ -143,11 +143,11 @@ class MovieQViewModel(
                 errorMessages.trySend("Не удалось перенести настройки JacRed. Проверьте хранилище устройства.")
             }
         }
-        launchOperation("Не удалось загрузить историю запросов") {
+        launchOperation("read", "Не удалось загрузить историю запросов") {
             val history = withContext(Dispatchers.IO) { searchRepository.getHistoryAsync() }
             updateSearchHistory(history)
         }
-        initialTorrServerSettingsLoad = launchOperation("Не удалось загрузить настройки воспроизведения") {
+        initialTorrServerSettingsLoad = launchOperation("settings", "Не удалось загрузить настройки воспроизведения") {
             val settings = withContext(Dispatchers.IO) { torrServerSettingsRepository.getSettingsAsync() }
             updateTorrServerSettings(settings)
         }
@@ -161,7 +161,7 @@ class MovieQViewModel(
     fun loadLastSearchResultsIfNeeded() {
         if (lastResultsLoaded) return
         lastResultsLoaded = true
-        launchOperation("Не удалось загрузить сохранённые торренты", onFailure = { lastResultsLoaded = false }) {
+        launchOperation("read", "Не удалось загрузить сохранённые торренты", onFailure = { lastResultsLoaded = false }) {
             val settings = withContext(Dispatchers.IO) { searchRepository.getSettingsAsync() }
             updateSearchSettings(settings)
             val retained = try {
@@ -180,7 +180,7 @@ class MovieQViewModel(
     }
 
     fun restoreAuth(onRestored: (SessionRepository.SessionData) -> Unit) {
-        authRestore = launchOperation("Не удалось восстановить сессию RuTracker") {
+        authRestore = launchOperation("session", "Не удалось восстановить сессию RuTracker") {
             val sessionData = withContext(Dispatchers.IO) { authRepository.restoreSessionAsync() }.also(::updateAuth)
             onRestored(sessionData)
         }
@@ -191,21 +191,21 @@ class MovieQViewModel(
     }
 
     fun saveAuth(cookies: String?, userAgent: String?, onSaved: (SessionRepository.SessionData) -> Unit) {
-        launchOperation("Не удалось сохранить сессию RuTracker") {
+        launchOperation("session", "Не удалось сохранить сессию RuTracker") {
             val sessionData = withContext(Dispatchers.IO) { authRepository.saveAuthSettingsAsync(cookies, userAgent) }.also(::updateAuth)
             onSaved(sessionData)
         }
     }
 
     fun syncAuthFromCookieManager(userAgent: String?, onSaved: (SessionRepository.SessionData) -> Unit) {
-        launchOperation("Не удалось сохранить сессию RuTracker") {
+        launchOperation("session", "Не удалось сохранить сессию RuTracker") {
             val sessionData = withContext(Dispatchers.IO) { authRepository.syncAuthSettingsFromCookieManagerAsync(userAgent) }.also(::updateAuth)
             onSaved(sessionData)
         }
     }
 
     fun clearAuthSettings(onCleared: (SessionRepository.SessionData) -> Unit) {
-        launchOperation("Не удалось удалить сессию RuTracker") {
+        launchOperation("session", "Не удалось удалить сессию RuTracker") {
             val sessionData = withContext(Dispatchers.IO) { authRepository.clearAuthSettingsAsync() }.also(::updateAuth)
             onCleared(sessionData)
         }
@@ -213,7 +213,7 @@ class MovieQViewModel(
 
     fun saveSearchQuery(query: String?) {
         if (!temporarySearch) updateSearchQuery(query)
-        launchOperation("Не удалось сохранить запрос в истории") {
+        launchOperation("write", "Не удалось сохранить запрос в истории") {
             withContext(Dispatchers.IO) { searchRepository.saveQueryAsync(query) }
             val history = withContext(Dispatchers.IO) { searchRepository.getHistoryAsync() }
             updateSearchHistory(history)
@@ -221,7 +221,7 @@ class MovieQViewModel(
     }
 
     fun clearSearchHistory(query: String? = null, onCleared: () -> Unit = {}) {
-        launchOperation("Не удалось очистить историю запросов") {
+        launchOperation("clear", "Не удалось очистить историю запросов") {
             val history = withContext(Dispatchers.IO) {
                 searchRepository.clearHistoryAsync(query)
                 searchRepository.getHistoryAsync()
@@ -233,13 +233,13 @@ class MovieQViewModel(
     }
 
     fun refreshSearchHistory() {
-        launchOperation("Не удалось загрузить историю запросов") {
+        launchOperation("read", "Не удалось загрузить историю запросов") {
             updateSearchHistory(withContext(Dispatchers.IO) { searchRepository.getHistoryAsync() })
         }
     }
 
     fun prepareForExit(onFailure: () -> Unit, onReady: () -> Unit) {
-        launchOperation("Не удалось очистить историю. Повторите выход.", onFailure) {
+        launchOperation("clear", "Не удалось очистить историю. Повторите выход.", onFailure) {
             withContext(Dispatchers.IO) {
                 if (searchRepository.getSettingsAsync().clearHistoryOnExit) {
                     searchRepository.clearHistoryAsync()
@@ -251,7 +251,7 @@ class MovieQViewModel(
     }
 
     fun saveSearchSettings(settings: SearchSettings, onFailure: () -> Unit = {}, onSaved: (SearchSettings) -> Unit = {}) =
-        launchOperation("Не удалось сохранить настройки поиска", onFailure) {
+        launchOperation("settings", "Не удалось сохранить настройки поиска", onFailure) {
             val normalized = settings.normalized()
             withContext(Dispatchers.IO) { searchRepository.saveSettingsAsync(normalized) }
             updateSearchSettings(normalized)
@@ -269,7 +269,7 @@ class MovieQViewModel(
         onAddressChanged: () -> Unit = {},
         onSaved: (TorrServerSettings) -> Unit = {}
     ) {
-        launchOperation("Не удалось сохранить настройки воспроизведения", onFailure) {
+        launchOperation("settings", "Не удалось сохранить настройки воспроизведения", onFailure) {
             val saved = withContext(Dispatchers.IO) { torrServerSettingsRepository.saveSettingsAsync(settings) }
             val addressChanged = saved.url != _torrServerState.value.url
             updateTorrServerSettings(saved)
@@ -352,13 +352,13 @@ class MovieQViewModel(
 
     fun refreshTorrentLibrary() {
         _searchState.update { it.copy(libraryLoading = true) }
-        launchOperation("Не удалось загрузить историю торрентов", onFailure = {
+        launchOperation("read", "Не удалось загрузить историю торрентов", onFailure = {
             _searchState.update { it.copy(libraryLoading = false) }
         }) { refreshLibraryState() }
     }
 
     internal fun toggleTorrentFavorite(item: TorrentItem, onSaved: (Boolean) -> Unit) {
-        launchOperation("Не удалось изменить избранное") {
+        launchOperation("favorite", "Не удалось изменить избранное") {
             val favorite = withContext(Dispatchers.IO) { searchRepository.toggleTorrentFavoriteAsync(item) }
             refreshRecentAndLibrary()
             onSaved(favorite)
@@ -372,13 +372,13 @@ class MovieQViewModel(
     }
 
     internal fun refreshOpenedItems() {
-        launchOperation("Не удалось обновить историю открытий") {
+        launchOperation("write", "Не удалось обновить историю открытий") {
             refreshRecentAndLibrary()
         }
     }
 
     fun removeTorrent(item: TorrentItem, onRemoved: () -> Unit = {}) {
-        launchOperation("Не удалось удалить торрент из истории") {
+        launchOperation("clear", "Не удалось удалить торрент из истории") {
             withContext(Dispatchers.IO) { searchRepository.removeTorrentAsync(item) }
             refreshRecentAndLibrary()
             onRemoved()

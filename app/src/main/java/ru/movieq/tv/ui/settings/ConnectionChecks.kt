@@ -1,5 +1,8 @@
 package ru.movieq.tv.ui.settings
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
+import ru.movieq.tv.data.network.ServerHealth
 import android.app.Activity
 import android.os.SystemClock
 import android.view.Gravity
@@ -88,6 +91,9 @@ internal class ConnectionChecks(
                     return@launch
                 }
                 failure?.let { error ->
+                    // A local service may be intentionally stopped until a torrent is selected.
+                    if (showToast || !local) Metrics.failure(FailureAt.PROBE, error,
+                        point = if (local) "local" else "remote")
                     AppErrorLogger.log(
                         "ConnectionChecks",
                         "TorrServer availability check failed",
@@ -164,6 +170,17 @@ internal class ConnectionChecks(
             if (source == SourceSearchMode.HD_REZKA) {
                 hdRezkaLoginRequiredAt = preferences.hdRezkaOrigin.takeIf { result.problem == HdRezkaSite.LOGIN_REQUIRED }
             }
+            if (result.available != true && (result.available == false || result.error != null) &&
+                result.problem != RuTrackerAvailabilityPolicy.CLOUDFLARE &&
+                result != noJacRedServer) {
+                val point = when (source) {
+                    SourceSearchMode.HTML -> "tracker"
+                    SourceSearchMode.JACRED -> "jacred"
+                    SourceSearchMode.RUTOR -> "rutor"
+                    SourceSearchMode.HD_REZKA -> "rezka"
+                }
+                Metrics.failure(FailureAt.PROBE, result.error, point = point)
+            }
             viewModel.setRuTrackerSiteCheckState(false, result.available, result.problem, source)
             if (hdRezkaLoginPage != null) {
                 val message = when {
@@ -235,7 +252,8 @@ internal class ConnectionChecks(
         val result = if (manual) {
             checkHdRezkaDomain(current)
         } else {
-            val guest = findAvailableHdRezkaDomain(current, preferences.hdRezkaOrigins)
+            val addresses = ServerHealth.rezka.ordered((listOf(current) + preferences.hdRezkaOrigins).distinct()) { it }
+            val guest = findAvailableHdRezkaDomain(addresses.first(), addresses)
             if (guest.status == AvailabilityResult(true, null)) guest
             else {
                 val withSession = checkHdRezkaDomain(current)
@@ -264,6 +282,25 @@ internal class ConnectionChecks(
         return result.status
     }
 
+    suspend fun findTrackerBackup(excluded: Set<String>): RuTrackerSite? {
+        fun choices() = RuTrackerDomains.choices(
+            preferences.getRuTrackerDomains(), currentDomain.host, preferences.getHiddenRuTrackerDomains()
+        ).filterNot { it == currentDomain.host || it in excluded }
+        ServerHealth.tracker.record(currentDomain.host, false)
+        val candidates = ServerHealth.tracker.ordered(choices()) { it }
+        return kotlinx.coroutines.withTimeoutOrNull(9_000L) {
+            for (host in candidates) {
+                val site = RuTrackerSite.fromInput(host) ?: continue
+                val result = webViewProbe.check(site, 3_000L, viewModel.authState.value.userAgent, restrictRedirects = true)
+                ServerHealth.tracker.record(host, result.available == true)
+                if (result.available == true && result.problem == null && host in choices()) {
+                    return@withTimeoutOrNull site
+                }
+            }
+            null
+        }
+    }
+
     private suspend fun checkDomains(): AvailabilityResult? {
         viewModel.awaitAuthRestore()
         val hosts = if (viewModel.selectedSource != SourceSearchMode.HTML) listOf(currentDomain.host)
@@ -271,7 +308,8 @@ internal class ConnectionChecks(
             preferences.getRuTrackerDomains(), currentDomain.host, preferences.getHiddenRuTrackerDomains()
         )
         val userAgent = viewModel.authState.value.userAgent
-        val result = checkRuTrackerAddresses(hosts) { host ->
+        val ordered = hosts.take(1) + ServerHealth.tracker.ordered(hosts.drop(1)) { it }
+        val result = checkRuTrackerAddresses(ordered) { host ->
             val current = host == currentDomain.host
             val checked = webViewProbe.check(
                 requireNotNull(RuTrackerSite.fromInput(host)),
@@ -279,7 +317,8 @@ internal class ConnectionChecks(
                 userAgent = userAgent,
                 restrictRedirects = !current
             )
-            AvailabilityResult(checked.available, checked.problem)
+            ServerHealth.tracker.record(host, checked.available == true || checked.problem == RuTrackerAvailabilityPolicy.CLOUDFLARE)
+            AvailabilityResult(checked.available, checked.problem, checked.error)
         }
         val host = result.address
         if (host != null && host != currentDomain.host) {
@@ -310,6 +349,7 @@ internal class ConnectionChecks(
                 val profile = JacRedServerProfile(current.jacRedUrl, current.jacRedApiKey)
                 val result = if (profile.url.isBlank()) noJacRedServer
                     else checkJacRedAddresses(listOf(profile), check = ::probeJacRed).status
+                ServerHealth.jacRed.record(profile.url, result.available == true)
                 val latest = withContext(Dispatchers.IO) { preferences.ruTrackerInteraction }
                 if (latest.jacRedUrl != profile.url || latest.jacRedApiKey != profile.apiKey) {
                     return@async JacRedProbeResult(result, SystemClock.elapsedRealtime() - start)
@@ -331,7 +371,7 @@ internal class ConnectionChecks(
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
-        AvailabilityResult(false, error.message ?: "Ошибка соединения с API")
+        AvailabilityResult(false, error.message ?: "Ошибка соединения с API", error)
     }
 
     suspend fun probeRutor(address: String, allowFallback: Boolean = false): AvailabilityResult = try {
@@ -347,7 +387,7 @@ internal class ConnectionChecks(
     } catch (error: Exception) {
         val problem = if (error is SocketTimeoutException) "Rutor: зеркало не ответило вовремя."
             else error.message ?: "Rutor: ошибка соединения"
-        AvailabilityResult(false, problem)
+        AvailabilityResult(false, problem, error)
     }
 
     private suspend fun checkJacRedServers(): AvailabilityResult {
@@ -356,7 +396,9 @@ internal class ConnectionChecks(
         val profiles = JacRedServerProfile.choices(
             withContext(Dispatchers.IO) { preferences.getJacRedServers() }, current, preferences.getHiddenJacRedServers()
         )
-        val result = checkJacRedAddresses(profiles, check = ::probeJacRed)
+        val result = checkJacRedAddresses(ServerHealth.jacRed.ordered(profiles) { it.url },
+            onChecked = { profile, status -> ServerHealth.jacRed.record(profile.url, status.available == true) },
+            check = ::probeJacRed)
         val profile = result.address ?: return result.status
         val latest = withContext(Dispatchers.IO) { preferences.ruTrackerInteraction }
         val active = JacRedServerProfile(latest.jacRedUrl, latest.jacRedApiKey)

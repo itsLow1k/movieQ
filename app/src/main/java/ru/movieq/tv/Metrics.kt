@@ -70,6 +70,7 @@ private val allowedCounters = buildSet {
 private val versionFormat = """[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,3}[a-z]?"""
 private val dynamicCounter = Regex(
     """(?:(?:version|upgrade):$versionFormat|stage:(?:start|offer|done|failed|cancel|install)\.$versionFormat""" +
+        """|playback:(?:lookup|voiceurl|episodeurl|open|voice|episode|quality|playing)\.(?:start|retry|attempt|ready|recovered|exhausted|rollback|failed|cancel)\.$versionFormat""" +
         """|result:(?:HTML|RUTOR|HDREZKA|JACRED)\.(?:empty|ok|partial|error|cancel)""" +
         """|duration:(?:HTML|RUTOR|HDREZKA|JACRED)\.(?:fast|medium|slow|long)""" +
         """|android:(?:[6-9]|1[0-9]|20)|region:[A-Z]{2}|device:(?:phone|tablet|tv|box|tvunknown|other))"""
@@ -107,6 +108,8 @@ internal class ReportWorker(context: Context, params: WorkerParameters) : Corout
 }
 
 internal object Metrics {
+    private val startedAt = System.nanoTime()
+    @Volatile private var deviceType = InstallationDevice.OTHER
     private var prefs: SharedPreferences? = null
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal var post: (Request) -> Int = { request ->
@@ -125,6 +128,7 @@ internal object Metrics {
             pending.values.forEach { it.cancel() }
             pending.clear()
             prefs = p
+            deviceType = runCatching { context.installationDevice() }.getOrDefault(InstallationDevice.OTHER)
         }
         val previous = p.getInt("version", 0)
         val version = BuildConfig.VERSION_NAME.substringBefore('-')
@@ -146,8 +150,7 @@ internal object Metrics {
             if (!upgraded) edit.putInt("version:$version", 1)
         }
         if (!p.getBoolean("deviceReported", false) && p.all.keys.none { it.startsWith("device:") }) {
-            val device = runCatching { context.installationDevice() }.getOrDefault(InstallationDevice.OTHER)
-            edit.putInt("device:" + device.bucket, 1)
+            edit.putInt("device:" + deviceType.bucket, 1)
         }
         if (launch) edit.putInt(Metric.LAUNCH.code, (p.getInt(Metric.LAUNCH.code, 0) + 1).coerceAtMost(10000))
         edit.apply()
@@ -162,12 +165,24 @@ internal object Metrics {
     fun hit(metric: Metric) = increment(metric.code, metric == Metric.CRASH)
 
     fun failure(at: FailureAt, error: Throwable? = null, reason: FailureKind? = null,
-                media: Int = 0, http: Int = 0) {
+                media: Int = 0, http: Int = 0, point: String = "none", playback: String = "") {
         if (error is kotlinx.coroutines.CancellationException) return
         runCatching {
-            val key = Diagnostics.key(at, error, reason, media, http)
+            val age = when (TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - startedAt)) {
+                in 0..29 -> "boot"
+                in 30..599 -> "active"
+                else -> "long"
+            }
+            val thread = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) "main" else "worker"
+            val environment = ".e${Build.VERSION.SDK_INT.coerceIn(10, 99)}.${deviceType.bucket}.$thread.$age.$point"
+            val key = Diagnostics.key(at, error, reason, media, http, environment + playback)
             if (Diagnostics.valid(key)) increment(key, at == FailureAt.CRASH)
         }
+    }
+
+    fun playback(operation: String, event: String) {
+        val key = "playback:$operation.$event." + BuildConfig.VERSION_NAME.substringBefore('-')
+        if (dynamicCounter.matches(key)) increment(key)
     }
 
     fun search(source: SourceSearchMode): SearchMeasurement {

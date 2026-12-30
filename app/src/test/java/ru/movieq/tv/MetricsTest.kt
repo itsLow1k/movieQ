@@ -24,9 +24,9 @@ class MetricsTest {
     }
 
     @Test fun onlyFixedCategoriesAndVersionNumbersAreAccepted() {
-        val accepted = listOf("version:1.3.1b", "upgrade:1.3.1b", "stage:done.1.3.1b", "source:HD_REZKA",
+        val accepted = listOf("playback:open.recovered.1.3.4", "version:1.3.1b", "upgrade:1.3.1b", "stage:done.1.3.1b", "source:HD_REZKA",
             "duration:HDREZKA.fast", "result:RUTOR.cancel", "frame_time:long", "actions:handoff")
-        val rejected = listOf("upgrade:private", "result:HTML.query", "stage:upgraded.1.2.3",
+        val rejected = listOf("playback:user.recovered.1.3.4", "playback:open.secret.1.3.4", "upgrade:private", "result:HTML.query", "stage:upgraded.1.2.3",
             "device:secret", "duration:user.long", "delivery_upgrade:1.3.1b")
         assertEquals(accepted.toSet(), queuedCounters((accepted + rejected).associateWith { 1 }).keys)
     }

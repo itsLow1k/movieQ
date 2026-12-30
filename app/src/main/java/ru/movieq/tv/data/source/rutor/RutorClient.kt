@@ -15,6 +15,8 @@ import org.jsoup.nodes.Element
 import ru.movieq.tv.config.AppConfig
 import ru.movieq.tv.config.SearchDefaults
 import ru.movieq.tv.data.network.ExternalNetwork
+import ru.movieq.tv.data.network.ServerHealth
+import ru.movieq.tv.data.network.requestWithFallback
 import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
 import ru.movieq.tv.domain.model.MagnetLink
@@ -31,19 +33,18 @@ internal data class RutorSearchResult(val items: List<TorrentItem>, val partial:
 
 internal data class RutorResponse<T>(val value: T, val fallbackHost: String?)
 
-internal suspend fun <T> withRutorFallback(
+internal suspend fun <T : Any> withRutorFallback(
     origin: String,
     saved: List<String>,
+    health: ServerHealth = ServerHealth.rutor,
     request: suspend (RutorClient) -> T
-): RutorResponse<T> = withTimeoutOrNull(15_000L) {
-    try {
-        RutorResponse(request(RutorClient(origin)), null)
-    } catch (error: java.net.SocketException) {
-        if (origin !in RutorSite.mirrors || !error.message.orEmpty().contains("reset", ignoreCase = true)) throw error
-        val alternate = RutorSite.mirrors.firstOrNull { it != origin && it in saved } ?: throw error
-        RutorResponse(request(RutorClient(alternate)), RutorSite.origin(alternate)!!.host)
+): RutorResponse<T> {
+    val candidates = listOf(origin) + RutorSite.mirrors.filter { it != origin && it in saved && origin in RutorSite.mirrors }
+    val (address, value) = requestWithFallback(candidates, health, { it }, 31_000, 15_500) {
+        request(RutorClient(it))
     }
-} ?: throw java.net.SocketTimeoutException("Rutor: истекло время запроса.")
+    return RutorResponse(value, address.takeIf { it != origin }?.let { RutorSite.origin(it)!!.host })
+}
 
 internal class RutorClient(input: String, httpClient: OkHttpClient? = null) {
     private val mirror = requireNotNull(RutorSite.origin(input))
@@ -61,7 +62,7 @@ internal class RutorClient(input: String, httpClient: OkHttpClient? = null) {
     suspend fun checkAvailability() {
         val url = searchUrl("zzmovieqprobe83924")
         withTimeoutOrNull(SEARCH_TIMEOUT_MS) { loadPage(url, url) }
-            ?: throw IOException("Rutor: истекло время проверки зеркала.")
+            ?: throw java.net.SocketTimeoutException("Rutor: истекло время проверки зеркала.")
     }
 
     suspend fun download(url: HttpUrl): ByteArray =

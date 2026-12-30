@@ -43,7 +43,7 @@ class TorrServerClient(
             when {
                 response.isSuccessful -> response.peekBody(64).string().trim().takeIf(SERVER_VERSION::matches)
                 response.code == 404 || response.code == 405 -> null
-                else -> error("HTTP ${response.code}")
+                else -> throw ru.movieq.tv.data.network.ApiHttpException(response.code, "HTTP ${response.code}")
             }
         }
         if (version != null) return@withContext version
@@ -61,7 +61,7 @@ class TorrServerClient(
             .post(LIST_REQUEST.toRequestBody(TorrServerApiConstants.JSON_MEDIA_TYPE.toMediaType()))
             .build()
         http.newCall(request).readCancellable { response ->
-            check(response.isSuccessful) { "HTTP ${response.code}" }
+            if (!response.isSuccessful) throw ru.movieq.tv.data.network.ApiHttpException(response.code, "HTTP ${response.code}")
             // Availability needs no full torrent list or potentially large error page.
             val preview = response.peekBody(64).string().trimStart()
             check(!preview.startsWith("<")) { "Вместо TorrServer получена HTML-страница" }

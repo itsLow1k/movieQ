@@ -20,6 +20,45 @@ class DiagnosticDeliveryTest {
 
     private val version = BuildConfig.VERSION_NAME.substringBefore('-')
 
+    @Test fun recoveryBatchContainsOnlyBoundedFieldsAndOneFinalResult() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val p = app.getSharedPreferences("recovery_fixture", 0)
+        val isolated = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int) = p
+        }
+        val reports = LinkedBlockingQueue<String>()
+        val previous = Metrics.post
+        p.edit().clear().putBoolean("deviceReported", true)
+            .putLong("last", TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis())).commit()
+        try {
+            Metrics.post = { request ->
+                val body = Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8()
+                reports.add(body)
+                204
+            }
+            Metrics.start(isolated, false)
+            val operation = ru.movieq.tv.ui.hdrezka.PlaybackOperation("open")
+            val context = ru.movieq.tv.ui.hdrezka.playbackContext("open", 'l', 'h', 'n', 'x', 2, 0, 3200)
+            Metrics.failure(FailureAt.PLAYER, java.io.IOException("secret.example").apply { stackTrace = emptyArray() },
+                media = 3001, point = "hlsend", playback = context)
+            operation.retry()
+            operation.ready()
+            operation.cancel()
+            kotlinx.coroutines.runBlocking { Metrics.retry(isolated) }
+            val keys = reports.map { it.substringAfter('/') }
+            assertEquals(5, keys.size)
+            assertTrue(reports.all { it.length <= 192 && !it.contains("secret") })
+            assertTrue(keys.single { it.startsWith("diag:") }.let {
+                it.contains(".player.io.0.3001.e") && it.endsWith(".hlsend.popen.lhnx20s:1")
+            })
+            assertEquals(setOf("start", "retry", "attempt", "recovered").map { "playback:open.$it.$version:1" }.toSet(),
+                keys.filter { it.startsWith("playback:") }.toSet())
+        } finally {
+            Metrics.post = previous
+            p.edit().clear().commit()
+        }
+    }
+
     @Test fun deviceRetriesIndependentlyAndReusesReceipt() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val p = app.getSharedPreferences("device_fixture", 0)
@@ -147,7 +186,7 @@ class DiagnosticDeliveryTest {
             assertNull(reports.poll(1, TimeUnit.SECONDS))
             val batch = List(2) { requireNotNull(reports.poll(7, TimeUnit.SECONDS)) }
             assertTrue("errors:player:20" in batch)
-            assertTrue(batch.any { it.startsWith("diag:") && it.endsWith(".player.timeout.0.0:20") })
+            assertTrue(batch.any { it.startsWith("diag:") && it.contains(".player.timeout.0.0.e") && it.endsWith(":20") })
             Metrics.start(isolated, false)
             assertNull(reports.poll(6, TimeUnit.SECONDS))
             assertEquals(1, p.getInt("errors:player", 0))

@@ -23,6 +23,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.FailureKind
+import ru.movieq.tv.Metrics
 import ru.movieq.tv.core.logging.AppErrorLogger
 import ru.movieq.tv.data.source.rutracker.RuTrackerPagePolicy
 import ru.movieq.tv.data.source.rutracker.RuTrackerSessionManager
@@ -48,6 +51,7 @@ class SearchChallengeWebViewController(
         fun onParseVisibleRequested(view: WebView?, query: String?)
         fun onClosed(cancelled: Boolean)
         fun onError(query: String?, error: String?)
+        fun onNetworkError(query: String?, error: String)
     }
 
     private var webView: WebView? = null
@@ -89,6 +93,7 @@ class SearchChallengeWebViewController(
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             if (view === webView) {
                 destroyWebView(rendererGone = true)
+                Metrics.failure(FailureAt.WEB, point = "render")
                 callback.onError(currentQuery, "WebView закрылся. Повторите поиск.")
             }
             return true
@@ -133,24 +138,40 @@ class SearchChallengeWebViewController(
                 offerChallenge(view)
             } else if (errorResponse.statusCode == 403 || errorResponse.statusCode == 503) {
                 requireFullPage()
+            } else if (errorResponse.statusCode in 500..599 || errorResponse.statusCode in listOf(408, 429)) {
+                Metrics.failure(FailureAt.WEB, http = errorResponse.statusCode, point = "load")
+                reportMainFrameError(view, "RuTracker: HTTP ${errorResponse.statusCode}", network = true)
             }
             if (errorResponse.statusCode == 414 || errorResponse.statusCode == 431) {
+                Metrics.failure(FailureAt.WEB, http = errorResponse.statusCode, point = "load")
                 reportMainFrameError(view, "Сервер отклонил слишком большой запрос (HTTP ${errorResponse.statusCode}).")
             }
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (view !== webView || !request.isForMainFrame) return
-            reportMainFrameError(view, "Не удалось загрузить страницу поиска: ${error.description} (${error.errorCode}).")
+            val reason = when (error.errorCode) {
+                ERROR_HOST_LOOKUP -> FailureKind.DNS
+                ERROR_CONNECT -> FailureKind.CONNECT
+                ERROR_TIMEOUT -> FailureKind.TIMEOUT
+                ERROR_FAILED_SSL_HANDSHAKE -> FailureKind.TLS
+                else -> FailureKind.IO
+            }
+            Metrics.failure(FailureAt.WEB, reason = reason, point = "load")
+            reportMainFrameError(view, "Не удалось загрузить страницу поиска: ${error.description} (${error.errorCode}).",
+                network = error.errorCode in listOf(ERROR_CONNECT, ERROR_HOST_LOOKUP, ERROR_TIMEOUT, ERROR_IO))
         }
     }
 
-    private fun reportMainFrameError(view: WebView, message: String) {
+    private fun reportMainFrameError(view: WebView, message: String, network: Boolean = false) {
         val document = documentGeneration
         stopResultProbes()
         // Leave the WebView callback before its owner stops and destroys the failed view.
         view.post {
-            if (webView === view && documentGeneration == document) callback.onError(currentQuery, message)
+            if (webView === view && documentGeneration == document) {
+                if (network && !isShowing()) callback.onNetworkError(currentQuery, message)
+                else callback.onError(currentQuery, message)
+            }
         }
     }
 
@@ -167,6 +188,7 @@ class SearchChallengeWebViewController(
             view.webViewClient = pageClient()
         }
     } catch (failure: RuntimeException) {
+        Metrics.failure(FailureAt.WEB, failure, point = "create")
         AppErrorLogger.log("SearchChallengeWebViewController", "Cannot initialize WebView", failure)
         destroyWebView()
         callback.onError(query, "Не удалось открыть WebView. Проверьте системный WebView.")
@@ -193,6 +215,7 @@ class SearchChallengeWebViewController(
         try {
             view.loadUrl(urlBuilder.buildSearchUrl(query.orEmpty(), searchSortMode))
         } catch (e: Exception) {
+            Metrics.failure(FailureAt.WEB, e, point = "load")
             AppErrorLogger.log("SearchChallengeWebViewController", "Failed to start hidden search", e)
             destroyWebView()
             callback.onError(query, e.message)
@@ -212,6 +235,7 @@ class SearchChallengeWebViewController(
             try {
                 view.loadUrl(urlBuilder.buildSearchUrl(query.orEmpty(), searchSortMode))
             } catch (e: Exception) {
+                Metrics.failure(FailureAt.WEB, e, point = "webview")
                 AppErrorLogger.log("SearchChallengeWebViewController", "Failed to open challenge page", e)
                 destroyWebView()
                 callback.onError(query, message.orEmpty() + "\n" + e.message)

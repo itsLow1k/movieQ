@@ -19,6 +19,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HdRezkaClientTest {
+    @Test fun keepsAllDistinctStreamAddressesForTheSameQuality() {
+        val quality = HdRezkaParser.qualities("[720p]https://a.example/a.mp4 or https://b.example/b.m3u8 or " +
+            "https://a.example/a.mp4 or https://c.example/c.m3u8").single()
+        assertEquals("b.example", quality.url.host)
+        assertEquals(listOf("a.example", "c.example"), quality.alternatives.map { it.host })
+    }
+
     private val origin = "https://catalog.example/".toHttpUrl()
 
     @Test fun discoveryUsesTheSelectedFilterAndOnlyOpensTitlesFromItsMirror() = runBlocking {

@@ -48,6 +48,7 @@ class TorrServerController(
     }
 
     private val preparation = TorrentOpenPreparation(useCase) { item, error ->
+        Metrics.failure(FailureAt.TORRENT, error, point = "fallback")
         AppErrorLogger.log("TorrServerController", "Torrent payload failed for ${item.source.label}, fallback to magnet", error)
     }
     private val loadingOverlay = TorrentLoadingOverlayView(activity, root, this)
@@ -123,7 +124,12 @@ class TorrServerController(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (requestId != current) return@launch
-                Metrics.failure(FailureAt.TORRENT, error)
+                Metrics.failure(FailureAt.TORRENT, error, point = when (torrent.source) {
+                    ru.movieq.tv.domain.model.TorrentSource.RU_TRACKER -> "tracker"
+                    ru.movieq.tv.domain.model.TorrentSource.JACRED -> "jacred"
+                    ru.movieq.tv.domain.model.TorrentSource.RUTOR -> "rutor"
+                    ru.movieq.tv.domain.model.TorrentSource.HD_REZKA -> "rezka"
+                })
                 AppErrorLogger.log("TorrServerController", "Failed to open torrent from ${torrent.source.label}", error)
                 hideLoading(invalidate = true, cancelOpenJob = false)
                 callback?.onTorrServerCancelled()

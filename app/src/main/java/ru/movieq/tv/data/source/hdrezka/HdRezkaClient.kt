@@ -1,5 +1,6 @@
 package ru.movieq.tv.data.source.hdrezka
 
+import ru.movieq.tv.data.network.ServerHealth
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +83,7 @@ internal class HdRezkaSession(private val shareBrowserCookies: Boolean = true) :
 }
 
 internal class HdRezkaClient(
-    private val origin: HttpUrl,
+    val origin: HttpUrl,
     private val httpClient: OkHttpClient? = null,
     private val session: CookieJar = HdRezkaSession()
 ) {
@@ -568,22 +569,24 @@ internal class HdRezkaClient(
                     response.isRedirect -> "Сайт перенаправляет запрос"
                     else -> "Ошибка запроса"
                 }
-                throw HdRezkaHttpException(response.code, "$status · HTTP " + response.code)
+                throw HdRezkaHttpException(response.code, "$status · HTTP " + response.code, response.header("Retry-After"))
             }
             result
         }
     }
 }
 
-internal class HdRezkaHttpException(val code: Int, message: String) : IOException(message)
+internal class HdRezkaHttpException(val code: Int, message: String, val retryAfter: String? = null) : IOException(message)
 
 internal fun searchHdRezkaMirrors(
     origins: List<HttpUrl>,
     query: String,
     onAttempt: (HttpUrl) -> Unit = {},
+    health: ServerHealth? = null,
     createClient: (HttpUrl) -> HdRezkaClient = { HdRezkaClient(it) }
 ): Flow<Pair<HdRezkaClient, HdRezkaSearchBatch>> = flow {
     if (origins.isEmpty()) throw IOException("Добавьте домен HDRezka в настройках")
+    var firstError: IOException? = null
     val failures = mutableListOf<String>()
     var quickResults: Pair<HdRezkaClient, HdRezkaSearchBatch>? = null
     for (origin in origins) {
@@ -599,6 +602,7 @@ internal fun searchHdRezkaMirrors(
                     quickResults = client to batch
                 }
             }
+            health?.record(origin.toString(), true)
             if (startedFullSearch || quickResults == null) return@flow
         } catch (error: IOException) {
             if (startedFullSearch) throw error
@@ -606,6 +610,8 @@ internal fun searchHdRezkaMirrors(
                 if (quickResults == null) throw HdRezkaSearchLoginRequired(origin)
                 continue
             }
+            health?.record(origin.toString(), false)
+            if (firstError == null) firstError = error
             failures.add(origin.host + " · " + (error.message ?: "ошибка поиска"))
         }
     }
@@ -613,5 +619,5 @@ internal fun searchHdRezkaMirrors(
         emit(it)
         return@flow
     }
-    throw IOException("Поиск HDRezka недоступен на всех выбранных зеркалах\n" + failures.joinToString("\n"))
+    throw IOException("Поиск HDRezka недоступен на всех выбранных зеркалах\n" + failures.joinToString("\n"), firstError)
 }

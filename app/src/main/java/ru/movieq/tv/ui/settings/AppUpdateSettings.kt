@@ -59,7 +59,7 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Metrics.failure(FailureAt.CHECK, error)
+                Metrics.failure(FailureAt.CHECK, error, point = "auto")
                 AppErrorLogger.log("AppUpdateSettings", "Не удалось проверить обновления при запуске", error)
             }
         }
@@ -176,7 +176,12 @@ internal class AppUpdateSettings(private val activity: Activity, private val sco
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                Metrics.failure(at, error)
+                val point = when {
+                    error is ru.movieq.tv.data.update.UpdateValidationException -> error.point
+                    at == FailureAt.CHECK -> "manual"
+                    else -> "fetch"
+                }
+                Metrics.failure(at, error, point = point)
                 AppErrorLogger.log("AppUpdateSettings", errorTitle, error)
                 val message = (error as? IllegalStateException)?.message
                     ?: "Проверьте подключение к GitHub и повторите попытку."

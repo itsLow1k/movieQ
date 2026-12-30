@@ -1,5 +1,7 @@
 package ru.movieq.tv.ui.main
 
+import ru.movieq.tv.FailureAt
+import ru.movieq.tv.Metrics
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
@@ -68,6 +70,15 @@ class VoiceSearchController internal constructor(
                 }
                 override fun onError(error: Int) {
                     if (!active()) return
+                    val point = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> null
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network"
+                        SpeechRecognizer.ERROR_AUDIO -> "audio"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                        else -> "service"
+                    }
+                    if (point != null) Metrics.failure(FailureAt.VOICE, point = point)
                     AppErrorLogger.log("VoiceSearchController", "Recognition error=$error state=$state generation=$current")
                     completeSession()
                     releaseRecognizer(cancel = false)
@@ -86,6 +97,7 @@ class VoiceSearchController internal constructor(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             })
         } catch (error: Exception) {
+            Metrics.failure(FailureAt.VOICE, error, point = "create")
             AppErrorLogger.log("VoiceSearchController", "Failed to start recognition", error)
             close()
             Toast.makeText(activity, "Не удалось запустить распознавание речи", Toast.LENGTH_LONG).show()

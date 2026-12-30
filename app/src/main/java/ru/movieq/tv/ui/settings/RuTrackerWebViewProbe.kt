@@ -30,7 +30,7 @@ internal class RuTrackerWebViewProbe(
     private val root: FrameLayout,
     private val sessionRepository: SessionRepository
 ) {
-    data class Result(val problem: String?, val available: Boolean?)
+    data class Result(val problem: String?, val available: Boolean?, val error: Throwable? = null)
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun check(
@@ -42,17 +42,17 @@ internal class RuTrackerWebViewProbe(
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         try {
             withTimeoutOrNull(timeoutMillis) { ExternalNetwork.awaitWebViewProxy() }
-                ?: return@coroutineScope Result("Таймаут подключения прокси", null)
+                ?: return@coroutineScope Result("Таймаут подключения прокси", null, java.net.SocketTimeoutException())
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            return@coroutineScope Result(error.message ?: "Не удалось применить прокси", null)
+            return@coroutineScope Result(error.message ?: "Не удалось применить прокси", null, error)
         }
         val view = try {
             WebView(activity)
         } catch (error: RuntimeException) {
             AppErrorLogger.log("RuTrackerWebViewProbe", "Failed to create probe WebView", error)
-            return@coroutineScope Result("Ошибка WebView", null)
+            return@coroutineScope Result("Ошибка WebView", null, error)
         }
         val outcome = CompletableDeferred<Result>()
         var rendererGone = false
@@ -121,8 +121,10 @@ internal class RuTrackerWebViewProbe(
                 }
             }
             try {
-                withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) { outcome.await() }
+                val result = withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) { outcome.await() }
                     ?: Result(client.pendingProblem ?: "Таймаут проверки", if (client.pendingProblem != null) false else null)
+                result.copy(error = client.networkError ?: if (result.available == null && !outcome.isCompleted)
+                    java.net.SocketTimeoutException() else null)
             } finally {
                 monitor.cancel()
             }
@@ -130,7 +132,7 @@ internal class RuTrackerWebViewProbe(
             throw error
         } catch (error: RuntimeException) {
             AppErrorLogger.log("RuTrackerWebViewProbe", "Failed to run probe WebView", error)
-            Result("Ошибка WebView", null)
+            Result("Ошибка WebView", null, error)
         } finally {
             outcome.cancel()
             if (!rendererGone) {
