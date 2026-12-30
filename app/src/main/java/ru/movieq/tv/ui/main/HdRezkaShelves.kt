@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import ru.movieq.tv.ui.hdrezka.HdRezkaPosterCaption
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -275,11 +276,12 @@ private fun ShelfCatalogue(
 @Composable
 private fun ShelfPoster(title: HdRezkaTitle, shelf: HdRezkaShelf, modifier: Modifier, compact: Boolean = false) {
     val image by produceState<Bitmap?>(null, shelf, title) {
-        value = shelf.posters.load(title, shelf.client, allowDetailLookup = false)
+        value = shelf.posters.load(title, shelf.client)
     }
     val rating = title.rating
     Box(modifier, contentAlignment = Alignment.TopStart) {
         TitleArtwork(image, Modifier.fillMaxSize(), ContentScale.Crop)
+        if (!compact) HdRezkaPosterCaption(title, Modifier.align(Alignment.BottomCenter))
         if (rating.isNotBlank()) {
             HomeLabel("★ $rating", if (compact) 12 else 14, Color.White,
                 Modifier.padding(if (compact) 3.dp else 6.dp)

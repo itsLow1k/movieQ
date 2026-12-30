@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TorrentVoiceOverDetectorTest {
+    @Test fun firstMatchFollowsFilterPriorityRegardlessOfTitleOrder() {
+        val title = "Original / MVO + DUB [HD-Rezka] LOST\t FILM"
+        assertEquals("LostFilm", TorrentVoiceOverDetector.detect(title))
+        assertEquals(listOf("LostFilm", "HDRezka", "Дубляж", "Многоголосый", "Оригинал"),
+            TorrentVoiceOverDetector.detectAll(title))
+        for (sample in listOf(title, null, "", "Dubstep", "LE-production", "озвучка Лост  Фильм", "original")) {
+            assertEquals(TorrentVoiceOverDetector.detectAll(sample).firstOrNull() ?: TorrentVoiceOverDetector.OTHER,
+                TorrentVoiceOverDetector.detect(sample))
+        }
+    }
+
     @Test fun multiVoiceIsNotDubbing() {
         assertEquals(listOf("Многоголосый"), TorrentVoiceOverDetector.detectAll("Movie MVO"))
         assertEquals(listOf("Дубляж"), TorrentVoiceOverDetector.detectAll("Movie DUB"))

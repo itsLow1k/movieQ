@@ -28,7 +28,11 @@ import ru.movieq.tv.data.network.ExternalNetwork
 import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
 
-internal data class HdRezkaSearchBatch(val titles: List<HdRezkaTitle>, val quickSearchReason: String? = null)
+internal data class HdRezkaSearchBatch(
+    val titles: List<HdRezkaTitle>,
+    val quickSearchReason: String? = null,
+    val repeatedPage: Boolean = false
+)
 internal data class HdRezkaCataloguePage(val titles: List<HdRezkaTitle>, val hasNext: Boolean)
 
 private val cataloguePagePath = Regex("""/page/([1-9]\d*)/?""")
@@ -86,10 +90,10 @@ internal class HdRezkaClient(
     private val posterHttp = ExternalNetwork.calls(httpClient) {
         cookieJar(object : CookieJar {
             override fun loadForRequest(url: HttpUrl): List<Cookie> =
-                if (HdRezkaSite.isSameOrigin(origin, url.toString())) session.loadForRequest(url) else emptyList()
+                if (HdRezkaSite.isSameOrigin(origin, url)) session.loadForRequest(url) else emptyList()
 
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                if (HdRezkaSite.isSameOrigin(origin, url.toString())) session.saveFromResponse(url, cookies)
+                if (HdRezkaSite.isSameOrigin(origin, url)) session.saveFromResponse(url, cookies)
             }
         })
         followRedirects(true)
@@ -123,6 +127,8 @@ internal class HdRezkaClient(
         val seen = mutableSetOf<HttpUrl>()
         var page = 1
         var lastPage = 1
+        var previous: List<HdRezkaTitle> = emptyList()
+        var identicalPages = 0
         while (page <= lastPage) {
             val url = if (page == 1) search else search.newBuilder().addQueryParameter("page", page.toString()).build()
             val (document, titles) = try {
@@ -150,12 +156,22 @@ internal class HdRezkaClient(
             val links = document.select("a[href*='page='], link[rel=next]")
             val advertised = links.mapNotNull { link ->
                 val target = url.resolve(link.attr("href")) ?: return@mapNotNull null
-                if (!HdRezkaSite.isSameOrigin(origin, target.toString()) || target.encodedPath != search.encodedPath ||
+                if (!HdRezkaSite.isSameOrigin(origin, target) || target.encodedPath != search.encodedPath ||
                     target.queryParameter("q")?.let { it != query } == true
                 ) return@mapNotNull null
                 target.queryParameter("page")?.toIntOrNull()
             }.maxOrNull()
             lastPage = maxOf(lastPage, advertised ?: page)
+            // One duplicate page can precede fresh results. Compare the entire ordered URL list.
+            val samePage = items.isEmpty() && titles.size == previous.size &&
+                titles.indices.all { titles[it].url == previous[it].url }
+            identicalPages = if (samePage) identicalPages + 1 else 1
+            if (page >= lastPage) return@flow
+            if (identicalPages >= 3) {
+                emit(HdRezkaSearchBatch(emptyList(), repeatedPage = true))
+                return@flow
+            }
+            previous = titles
             page++
         }
     }.flowOn(Dispatchers.Default)
@@ -214,7 +230,7 @@ internal class HdRezkaClient(
         if (page == 1 && titles.isEmpty()) throw IOException("Подборка HDRezka недоступна")
         val lastAdvertisedPage = document.select("a[href*='/page/'], link[rel=next]").mapNotNull { link ->
             val target = url.resolve(link.attr("href")) ?: return@mapNotNull null
-            if (!HdRezkaSite.isSameOrigin(origin, target.toString()) ||
+            if (!HdRezkaSite.isSameOrigin(origin, target) ||
                 target.queryParameter("filter")?.let { it != filter } == true ||
                 target.queryParameter("genre")?.let { it != "0" } == true
             ) return@mapNotNull null
@@ -225,7 +241,7 @@ internal class HdRezkaClient(
     }
 
     suspend fun comments(title: HdRezkaTitle, id: Int?, page: Int): HdRezkaCommentPage = withContext(Dispatchers.Default) {
-        if (!HdRezkaSite.isSameOrigin(origin, title.url.toString())) throw IOException("HDRezka сменила домен")
+        if (!HdRezkaSite.isSameOrigin(origin, title.url)) throw IOException("HDRezka сменила домен")
         val newsId = id ?: HdRezkaParser.titleId(title.url)
             ?: throw IOException("Не удалось определить ID карточки HDRezka")
         val url = origin.newBuilder().encodedPath("/ajax/get_comments/")
@@ -332,17 +348,24 @@ internal class HdRezkaClient(
         throw IOException("Не удалось открыть страницу после входа · цикл или слишком много перенаправлений")
     }
 
-    suspend fun detailPosters(title: HdRezkaTitle): List<HttpUrl> = withContext(Dispatchers.Default) {
-        HdRezkaParser.detailPosters(html(title.url), title.url)
+    suspend fun actorPhoto(profile: HttpUrl): HttpUrl? = withContext(Dispatchers.Default) {
+        HdRezkaParser.actorPhoto(html(profile), profile)
+    }
+
+    fun posterReferer(url: HttpUrl, page: HttpUrl): HttpUrl {
+        if (!HdRezkaSite.isSameOrigin(page, url)) {
+            if (page.host == origin.host && page.port == origin.port) return origin
+            return page.newBuilder().encodedPath("/").query(null).fragment(null).build()
+        }
+        return if (page.query == null && page.fragment == null) page
+            else page.newBuilder().query(null).fragment(null).build()
     }
 
     fun posterCall(url: HttpUrl, page: HttpUrl): Call {
         val request = Request.Builder().url(url).header("Accept", "image/*")
         if (HdRezkaSite.isCleartextPoster(url)) return cleartextPosterHttp.newCall(request.build())
         require(url.isHttps) { "Неизвестный HTTP-адрес постера HDRezka" }
-        val referer = page.newBuilder().query(null).fragment(null)
-        if (!HdRezkaSite.isSameOrigin(page, url.toString())) referer.encodedPath("/")
-        request.header("Referer", referer.build().toString()).apply {
+        request.header("Referer", posterReferer(url, page).toString()).apply {
             HdRezkaBrowserSession.userAgent?.let { header("User-Agent", it) }
         }
         return posterHttp.newCall(request.build())
@@ -352,6 +375,7 @@ internal class HdRezkaClient(
         details: HdRezkaDetails,
         translation: HdRezkaTranslation
     ): List<HdRezkaEpisode> = withContext(Dispatchers.Default) {
+        details.inlineEpisodes?.takeIf { it.translationId == translation.id }?.let { return@withContext it.episodes }
         val response = playerRequest(details, translation, "get_episodes")
         HdRezkaParser.episodes(response.optString("episodes")).ifEmpty {
             throw IOException("HDRezka не вернула список серий")
@@ -482,11 +506,17 @@ internal class HdRezkaClient(
             if (ajax) header("X-Requested-With", "XMLHttpRequest")
         }.build()
         return readResponse(request, loginNavigation) { body, code, redirect ->
-            val document = Jsoup.parse(body.inputStream(), null, url.toString())
+            val document = try {
+                Jsoup.parse(body.inputStream(), null, url.toString())
+            } catch (error: IllegalArgumentException) {
+                // Older Android ICU decoders can fail when a UTF-8 character crosses a Jsoup buffer boundary.
+                if (error.message?.startsWith("Bad position") != true) throw error
+                Jsoup.parse(body.toString(Charsets.UTF_8), url.toString())
+            }
             HdRezkaParser.accessProblem(document)?.let { throw HdRezkaAccessException(it) }
             if (code == 401) throw HdRezkaAccessException(HdRezkaSite.LOGIN_REQUIRED)
             if (redirect != null) {
-                if (!HdRezkaSite.isSameOrigin(origin, redirect.toString())) {
+                if (!HdRezkaSite.isSameOrigin(origin, redirect)) {
                     if (HdRezkaSite.pageOrigin(redirect.toString()) != null) throw HdRezkaRedirect(redirect)
                     throw IOException("HDRezka вернула некорректный адрес перенаправления")
                 }
@@ -512,9 +542,8 @@ internal class HdRezkaClient(
         onSetCookies: ((List<String>) -> Unit)? = null,
         parse: (ByteArray, Int, HttpUrl?) -> T
     ): T {
-        val address = request.url.toString()
-        if (!HdRezkaSite.isSameOrigin(origin, address) &&
-            !(loginNavigation && request.method == "GET" && HdRezkaSite.pageOrigin(address) != null)
+        if (!HdRezkaSite.isSameOrigin(origin, request.url) &&
+            !(loginNavigation && request.method == "GET" && HdRezkaSite.pageOrigin(request.url.toString()) != null)
         ) throw IOException("HDRezka сменила домен")
         val sessionRequest = HdRezkaBrowserSession.userAgent?.let {
             request.newBuilder().header("User-Agent", it).build()

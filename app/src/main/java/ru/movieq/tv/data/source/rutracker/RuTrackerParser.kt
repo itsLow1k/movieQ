@@ -4,6 +4,7 @@ import ru.movieq.tv.domain.search.RuTrackerVideoForums
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.parser.Parser
 import ru.movieq.tv.config.RuTrackerConstants
 import ru.movieq.tv.config.RuTrackerSite
 import ru.movieq.tv.core.logging.AppErrorLogger
@@ -123,13 +124,14 @@ class RuTrackerParser(val site: RuTrackerSite = RuTrackerSite.DEFAULT) {
         val seenTopicUrls = HashSet<String>()
         var i = 0
         while (i < array.length() && items.size < MAX_PARSED_TORRENTS) {
-            val jsonObject = array.getJSONObject(i)
+            val jsonObject = array.getJSONObject(i++)
             val title = jsonObject.optString(RuTrackerConstants.JSON_TITLE)
+            val forum = jsonObject.optString(RuTrackerConstants.JSON_FORUM)
+            val forumId = jsonObject.optInt("forumId", 0)
+            if (title.isEmpty() || !isWantedVideoTorrent(title, forum, forumId)) continue
             val topicUrl = normalizeRuTrackerUrl(jsonObject.optString(RuTrackerConstants.JSON_URL))
             val downloadUrl = normalizeRuTrackerUrl(jsonObject.optString(RuTrackerConstants.JSON_DOWNLOAD_URL))
-            if (title.isNotEmpty() && topicUrl.isNotEmpty() && downloadUrl.isNotEmpty() &&
-                isWantedVideoTorrent(title, jsonObject.optString(RuTrackerConstants.JSON_FORUM), jsonObject.optInt("forumId", 0)) &&
-                seenTopicUrls.add(topicUrl.lowercase(Locale.ROOT))) {
+            if (topicUrl.isNotEmpty() && downloadUrl.isNotEmpty() && seenTopicUrls.add(topicUrl.lowercase(Locale.ROOT))) {
                 val peers = runCatching { jsonObject.optString(RuTrackerConstants.JSON_PEERS) }.getOrDefault("")
                 items.add(
                     TorrentItem(
@@ -141,12 +143,11 @@ class RuTrackerParser(val site: RuTrackerSite = RuTrackerSite.DEFAULT) {
                         peers,
                         jsonObject.optString(RuTrackerConstants.JSON_ADDED_DATE),
                         TorrentVoiceOverDetector.detect(title),
-                        forumId = jsonObject.optInt("forumId", 0),
-                        forumName = jsonObject.optString(RuTrackerConstants.JSON_FORUM)
+                        forumId = forumId,
+                        forumName = forum
                     )
                 )
             }
-            i++
         }
         return items
     }
@@ -251,7 +252,13 @@ class RuTrackerParser(val site: RuTrackerSite = RuTrackerSite.DEFAULT) {
 
     private fun cleanHtml(value: String?): String {
         if (value == null) return ""
-        return value.replace(HTML_TAG_REGEX, " ").replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"").replace("&#33;", "!").replace(WHITESPACE_REGEX, " ").trim()
+        if (value.all { it in '0'..'9' }) return value
+        val text = if ('<' in value) value.replace(HTML_TAG_REGEX, " ") else value
+        if ('&' !in text && '\u00a0' !in text) return text.replace(WHITESPACE_REGEX, " ").trim()
+        // The size cell on every row uses these two entities. Decode other text once, like the DOM.
+        val common = text.replace("&nbsp;", " ").replace("&#8595;", "↓")
+        val decoded = if ('&' in common) Parser.unescapeEntities(common, false) else common
+        return decoded.replace('\u00a0', ' ').replace(WHITESPACE_REGEX, " ").trim()
     }
 
     fun normalizeRuTrackerUrl(href: String?): String {

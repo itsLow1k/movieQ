@@ -9,6 +9,16 @@ import ru.movieq.tv.domain.search.TorrentSortMode
 class RuTrackerSearchFilteringTest {
     private fun fixture(): String = requireNotNull(javaClass.getResource("/rutracker/harry-potter-results-sanitized.html")).readText()
 
+    @Test fun rejectedRowsDoNotHideAValidVideoWithTheSameTopicId() {
+        val items = RuTrackerParser().parseTorrentItemsFromJson("""[
+            {"title":"Audio","forumId":786,"url":"viewtopic.php?t=7","downloadUrl":"dl.php?t=7"},
+            {"title":"Foreign","forumId":24,"url":"viewtopic.php?t=7","downloadUrl":"https://other.invalid/dl.php?t=7"},
+            {"title":"Movie","forumId":24,"url":"viewtopic.php?t=7","downloadUrl":"dl.php?t=7"},
+            {"title":"Duplicate","forumId":24,"url":"viewtopic.php?t=7","downloadUrl":"dl.php?t=7"}
+        ]""")
+        assertEquals("Movie", items.single().title)
+    }
+
     @Test fun currentMarkupWithoutTorTopicPreservesForumSeedsAndVideoOnly() {
         val html = fixture()
         assertFalse(html.contains("torTopic"))

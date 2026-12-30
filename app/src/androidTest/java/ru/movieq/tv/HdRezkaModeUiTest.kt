@@ -294,7 +294,7 @@ class HdRezkaModeUiTest {
         val clientField = ExternalNetwork::class.java.getDeclaredField("overrideClient").apply { isAccessible = true }
         val previousClient = clientField.get(ExternalNetwork)
         fun card(id: Int) = """<div class="b-content__inline_item"><div class="b-content__inline_item-link">
-            <a href="/films/$id-film.html">Видео №$id</a></div>
+            <a href="/films/$id-film.html">Видео №$id</a><div>2024, Канада, драма</div></div>
             <span class="rating">${if (id == 1) "8,4" else ""}</span></div>"""
         val fixture = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -333,6 +333,7 @@ class HdRezkaModeUiTest {
             compose.onNodeWithTag("hdrezka-popular-more").assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             waitForFocused(1)
+            compose.onNode(tile(1) and hasText("Фильм · 2024") and hasText("Канада, драма")).assertIsDisplayed()
             compose.onNode(hasText("★ 8.4")).assertExists()
             compose.onNode(hasText("Без оценки")).assertDoesNotExist()
             repeat(2) { index ->
@@ -352,7 +353,16 @@ class HdRezkaModeUiTest {
 
     @Test fun shelvesAndCommentsRespectSettingsAndRemoteNavigation() {
         val origin = "https://discovery-fixture.invalid/"
-        val synopsis = "Команда возвращается домой по маршруту, которого нет на карте. ".repeat(10).trim()
+        val synopsis = """
+            Команда возвращается домой по маршруту, которого нет на карте. На рассвете капитан замечает
+            у скал старый маяк. По судовому журналу его свет погас тридцать лет назад, но теперь смотритель
+            снова подаёт сигналы. Моряки узнают позывные пропавшего исследовательского судна.
+
+            Пока радист пытается установить связь с берегом, на палубе находят мокрую записку.
+            На ней знакомым почерком выведены имена всех членов экипажа и время следующего прилива.
+            До него остаётся меньше часа. Если команда решит зайти в бухту, придётся оставить корабль
+            и продолжить путь по узкой тропе, которую скоро скроет вода.
+        """.trimIndent().lines().filter(String::isNotBlank).joinToString(" ")
         val poster = Bitmap.createBitmap(240, 360, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(poster)
         canvas.drawColor(0xFF3D4770.toInt())
@@ -373,16 +383,20 @@ class HdRezkaModeUiTest {
             requests.add(url)
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                 .code(200).message("Fixture")
-            if (url.encodedPath == "/art.png") return@addInterceptor response.body(picture.toResponseBody()).build()
+            if (url.encodedPath in listOf("/art.png", "/portrait.png")) return@addInterceptor response.body(picture.toResponseBody()).build()
             val body = when (url.encodedPath) {
                 "/ajax/get_comments/" -> {
                     val first = url.queryParameter("cstart") == "1"
                     val text = if (first) "Отзыв зрителя" else "Следующий отзыв"
                     """{"success":true,"has_more":$first,"comments":"<div class='b-comment'><div class='message'><div class='text'>$text</div></div></div>"}"""
                 }
+                "/person/7" -> """<meta property="og:image" content="/portrait.png">"""
                 "/films/23-movie.html" -> """<h1 class="b-post__title">Карточка фильма</h1>
                     <meta property="og:image" content="/art.png">
                     <span itemprop="genre">Приключения</span>
+                    <span itemprop="actor"><span itemprop="name">Анна Иванова</span><img data-src="/portrait.png"></span>
+                    <span itemprop="actor"><a href="/person/7">Иван Петров</a></span>
+                    ${(3..12).joinToString("") { "<span itemprop='actor'>Актёр $it</span>" }}
                     <div class="b-post__description_text">$synopsis</div>
                     <script>sof.tv.initCDNMoviesEvents(23, 4, {});</script>"""
                 "/ajax/get_cdn_series/" -> """{"success":true,"url":"[720p]https://discovery-fixture.invalid/video.m3u8"}"""
@@ -443,21 +457,28 @@ class HdRezkaModeUiTest {
                 compose.onAllNodes(hasTestTag("hdrezka-play") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
             }
             val play = compose.onNodeWithTag("hdrezka-play")
-            play.performSemanticsAction(SemanticsActions.RequestFocus)
-            play.assertIsFocused()
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasTestTag("hdrezka-play") and isFocused()).fetchSemanticsNodes().isNotEmpty()
+            }
             compose.waitUntil(5_000) { compose.onNodeWithTag("torrent-poster-image").isDisplayed() }
             compose.onNodeWithText("Приключения").assertIsDisplayed()
+            compose.onNodeWithText("Анна Иванова").assertIsDisplayed()
+            compose.onNodeWithTag("hdrezka-synopsis", useUnmergedTree = true).assertTextEquals(synopsis).assertIsDisplayed()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("hdrezka-actor-photo", useUnmergedTree = true).fetchSemanticsNodes().size == 2
+            }
+            assertEquals(1, requests.count { it.encodedPath == "/person/7" })
             captureTitleCard("hdrezka-film")
             compose.onNodeWithTag("hdrezka-track-picker").assertDoesNotExist()
             val parameters = compose.onNodeWithTag("hdrezka-parameters").assertTextEquals("Озвучка и качество")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             parameters.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.onNodeWithTag("hdrezka-tab-quality").assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             parameters.assertIsFocused()
             val read = compose.onNodeWithText("Подробнее")
-            repeat(2) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP) }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             read.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             compose.onNodeWithTag("hdrezka-setup-back").assertIsFocused()
@@ -468,8 +489,6 @@ class HdRezkaModeUiTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             read.assertIsFocused()
             val more = compose.onNodeWithTag("title-more")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            play.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             parameters.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -484,8 +503,22 @@ class HdRezkaModeUiTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             more.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            parameters.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.onNodeWithTag("hdrezka-actor-0").assertIsFocused()
+            repeat(10) { index ->
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                compose.onNodeWithTag("hdrezka-actor-${index + 1}").assertIsFocused()
+            }
+            compose.onNodeWithTag("hdrezka-actor-10").assertIsFocused().assertIsDisplayed()
+            compose.onNodeWithText("Популярный фильм", useUnmergedTree = true).assertIsDisplayed()
+            captureTitleCard("hdrezka-actors")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            compose.onNodeWithTag("hdrezka-actor-9").assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            comments.assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            compose.onNodeWithTag("hdrezka-actor-9").assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             comments.assertIsFocused()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitUntil(5_000) { compose.onNodeWithText("Отзыв зрителя").isDisplayed() }
@@ -499,7 +532,7 @@ class HdRezkaModeUiTest {
             comments.assertIsFocused()
             assertEquals(listOf("1", "2"), requests.filter { it.encodedPath == "/ajax/get_comments/" }
                 .map { it.queryParameter("cstart") })
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             parameters.assertIsFocused()
             compose.onNodeWithTag("hdrezka-setup-back").performSemanticsAction(SemanticsActions.OnClick)
             val returnedToTile = hasText("Популярный фильм") and hasClickAction() and isFocused()
@@ -754,7 +787,9 @@ class HdRezkaModeUiTest {
                     assertNull(request.header("Cookie"))
                     404 to "".toResponseBody()
                 }
-                page -> 200 to """<meta property="og:image" content="/detail-poster.jpg">""".toResponseBody()
+                page -> 200 to """<meta property="og:image" content="/detail-poster.jpg">
+                    <div class="b-sidecover"><img src="/search-poster.jpg"></div>
+                    <div class="b-translator__item" data-translator_id="1">Оригинал</div>""".toResponseBody()
                 else -> 200 to image.toResponseBody()
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
@@ -763,11 +798,12 @@ class HdRezkaModeUiTest {
         val title = HdRezkaTitle(page, "Фильм", "", "", listOf(mirrorPoster, cdnPoster))
         val loader = HdRezkaPosterLoader()
         val client = HdRezkaClient(origin, http)
-        val poster = loader.load(title, client)
+        val details = client.details(title)
+        val poster = loader.loadForCard(title, client) { details.extraPosters }
         assertEquals(32, poster?.width)
         assertSame(poster, loader.load(title, client))
         assertEquals(
-            listOf(mirrorPoster.toString(), cdnPoster.toString(), page.toString(), "${origin}detail-poster.jpg"),
+            listOf(page.toString(), mirrorPoster.toString(), cdnPoster.toString(), "${origin}detail-poster.jpg"),
             requested
         )
     }
@@ -794,7 +830,7 @@ class HdRezkaModeUiTest {
         }.build()
         val title = HdRezkaTitle(origin.resolve("/films/12-film.html")!!, "Фильм", "", "", listOf(cdn))
         val client = HdRezkaClient(origin, http)
-        assertEquals(32, HdRezkaPosterLoader().load(title, client, allowDetailLookup = false)?.width)
+        assertEquals(32, HdRezkaPosterLoader().load(title, client)?.width)
         assertEquals(listOf(cdn, "http://images.rzk.ist/uploads/film.png".toHttpUrl()), requested)
     }
 
@@ -1152,11 +1188,13 @@ class HdRezkaModeUiTest {
         }
         val image = compose.onNodeWithTag("hdrezka-poster-image", useUnmergedTree = true).assertIsDisplayed()
         val bounds = image.fetchSemanticsNode().boundsInWindow
-        // Wait for the TV window transition, then check both ends of the portrait frame.
+        compose.onNodeWithText("Фильм · 1999", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Сериал · 2024", useUnmergedTree = true).assertIsDisplayed()
+        // Check the portrait frame above the bottom caption.
         compose.waitUntil(5_000) {
             val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
             try {
-                listOf(0.08f, 0.92f).all { fraction ->
+                listOf(0.08f, 0.80f).all { fraction ->
                     val y = (bounds.top + bounds.height * fraction).toInt()
                     val pixel = screenshot.getPixel(bounds.center.x.toInt(), y)
                     android.graphics.Color.green(pixel) > 180 && android.graphics.Color.red(pixel) < 60 &&
@@ -1205,6 +1243,9 @@ class HdRezkaModeUiTest {
             val body = when {
                 request.url == url -> """
                     <script>sof.tv.initCDNSeriesEvents(827, 4, {});</script>
+                    <div class="b-post__description_text">Семья переезжает в маленький город у моря.
+                    Новые соседи предлагают героям вместе восстановить старый маяк.</div>
+                    <span itemprop="actor">Иван Петров</span><span itemprop="actor">Анна Иванова</span>
                     <ul id="translators-list"><li data-translator_id="4">Дубляж</li>
                     <li data-translator_id="5">Студия</li><li data-translator_id="6">Оригинал</li></ul>
                 """
@@ -1261,7 +1302,6 @@ class HdRezkaModeUiTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             waitForChoiceFocus("Серия 1")
             compose.onNodeWithText("Сезонов: 2 · Серий: 3").assertIsDisplayed()
-            captureTitleCard("hdrezka-series")
 
             val more = compose.onNodeWithTag("title-more")
             clickRemote(more)
@@ -1287,12 +1327,15 @@ class HdRezkaModeUiTest {
             waitForChoiceFocus("Серия 0")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             waitForChoiceFocus("Серия 3")
+            captureTitleCard("hdrezka-series")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             val play = compose.onNodeWithTag("hdrezka-play")
             val parameters = compose.onNodeWithTag("hdrezka-parameters").assertTextEquals("Озвучка и качество")
             assertTrue(studioRequested.await(5, TimeUnit.SECONDS))
             play.assertIsNotEnabled()
-            clickRemote(parameters)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            parameters.assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             val audioTab = compose.onNodeWithTag("hdrezka-tab-audio")
             val qualityTab = compose.onNodeWithTag("hdrezka-tab-quality")
             audioTab.assertIsFocused()
@@ -1312,7 +1355,9 @@ class HdRezkaModeUiTest {
             play.assertTextContains("Смотреть", substring = true)
             compose.onNodeWithTag("hdrezka-restart").assertDoesNotExist()
             assertFalse(runBlocking { item in library.getLaunchedTorrentsAsync() })
-            clickRemote(play)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            play.assertIsFocused()
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("hdrezka-catalog").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("hdrezka-resume-dialog").assertIsDisplayed()
             compose.onNodeWithTag("hdrezka-resume-continue").assertTextContains("00:30", substring = true).performClick()

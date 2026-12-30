@@ -15,27 +15,28 @@ class RuTrackerParserBenchmark {
             val html = requireNotNull(javaClass.getResource("/rutracker/$name-sanitized.html")).readText()
             val reference = parser.parseTorrentItems(html)
             assertEquals(expected, reference.size)
-            assertEquals(before.parseTorrentItems(html), reference)
+            val original = before.parseTorrentItems(html)
+            assertEquals(original.withDecodedSearchText(), reference)
             val digest = MessageDigest.getInstance("SHA-256").digest(reference.toString().toByteArray())
                 .joinToString("") { "%02x".format(it) }
             repeat(100) {
-                assertEquals(reference, before.parseTorrentItems(html))
+                assertEquals(original, before.parseTorrentItems(html))
                 assertEquals(reference, parser.parseTorrentItems(html))
             }
-            fun measure(parse: () -> Any): Double {
+            fun measure(expectedItems: List<*>, parse: () -> Any): Double {
                 val start = System.nanoTime()
-                repeat(20) { assertEquals(reference, parse()) }
+                repeat(20) { assertEquals(expectedItems, parse()) }
                 return (System.nanoTime() - start) / 20_000.0
             }
             val oldSamples = mutableListOf<Double>()
             val newSamples = mutableListOf<Double>()
             repeat(11) { round ->
                 if (round % 2 == 0) {
-                    oldSamples += measure { before.parseTorrentItems(html) }
-                    newSamples += measure { parser.parseTorrentItems(html) }
+                    oldSamples += measure(original) { before.parseTorrentItems(html) }
+                    newSamples += measure(reference) { parser.parseTorrentItems(html) }
                 } else {
-                    newSamples += measure { parser.parseTorrentItems(html) }
-                    oldSamples += measure { before.parseTorrentItems(html) }
+                    newSamples += measure(reference) { parser.parseTorrentItems(html) }
+                    oldSamples += measure(original) { before.parseTorrentItems(html) }
                 }
             }
             println("PARSER_AB|$name|${reference.size}|${oldSamples.sorted()[5]}|${newSamples.sorted()[5]}|$digest")

@@ -13,7 +13,7 @@ internal object MovieQVps {
     }
 
     fun request(path: String) = Request.Builder()
-        .url("https://201.58.134.83:8443/v1/$path").header("User-Agent", "movieQ")
+        .url("https://163.5.153.40:8443/v1/$path").header("User-Agent", "movieQ")
 
     fun <T> quietly(operation: String, work: () -> T): T? = try {
         work()

@@ -32,6 +32,42 @@ class HdRezkaClientTest {
         assertEquals("2025", title.metadata)
     }
 
+    @Test fun detailsReadCastInOrderWithoutDirectorsOrDuplicates() {
+        val title = HdRezkaTitle(origin.resolve("/films/12-film.html")!!, "Фильм", "", "Фильм")
+        fun cast(html: String) = HdRezkaParser.details(Jsoup.parse(
+            """<script>sof.tv.initCDNMoviesEvents(12, 4, {});</script>$html"""
+        ), title).actors.map { it.name }
+        val director = """<span itemprop="director"><span itemprop="name">Режиссёр</span></span>"""
+        assertTrue(cast(director).isEmpty())
+        assertEquals(listOf("Анна", "Иван"), cast("""$director
+            <span itemprop="actor"><a itemprop="name">Анна</a> (роль)</span>
+            <span itemprop="actor">Иван</span><span itemprop="actor">Анна</span>"""))
+        assertEquals(listOf("Иван"), cast("""<table class="b-post__info">
+            <tr><td>Режиссёр:</td><td><a href="/person/1">Анна</a></td></tr>
+            <tr><td>В ролях:</td><td><a href="/person/2">Иван</a></td></tr></table>"""))
+    }
+
+    @Test fun portraitsStayWithTheirActorsAndNeverReplaceFilmArtwork() = runBlocking {
+        val source = client { request ->
+            when (request.url.encodedPath) {
+                "/films/12-film.html" -> """<script>sof.tv.initCDNMoviesEvents(12, 4, {});</script>
+                    <span itemprop="actor"><img itemprop="image" data-src="/a.jpg"><a href="/person/1">Анна</a></span>
+                    <span itemprop="actor"><a href="/person/2">Иван</a></span>
+                    <span itemprop="actor"><a href="https://other.example/person/3" data-photo="/c.jpg">Ирина</a></span>"""
+                "/person/2" -> """<meta property="og:image" content="/b.jpg">"""
+                else -> error("Unexpected request")
+            }
+        }
+        val title = HdRezkaTitle(origin.resolve("/films/12-film.html")!!, "Фильм", "", "Фильм")
+        val details = source.details(title)
+        val actors = details.actors
+        assertEquals(origin.resolve("/a.jpg"), actors[0].photo)
+        assertEquals(origin.resolve("/b.jpg"), source.actorPhoto(actors[1].profile!!))
+        assertNull(actors[2].profile)
+        assertEquals(origin.resolve("/c.jpg"), actors[2].photo)
+        assertTrue(details.extraPosters.isEmpty())
+    }
+
     @Test fun discoveryRequestsWholePagesAndStopsAtTheAdvertisedEnd() = runBlocking {
         val source = client { request ->
             assertEquals("popular", request.url.queryParameter("filter"))
@@ -558,6 +594,97 @@ class HdRezkaClientTest {
             client(address) { "<p>По вашему запросу ничего не найдено</p>" }
         }.toList()
         assertTrue(empty.isEmpty())
+    }
+
+    private val seriesTitle = HdRezkaTitle(origin.resolve("/series/23-test.html")!!, "Test", "", "Сериал")
+    private val seriesHtml = """
+        <script>initCDNSeriesEvents(23,8,{})</script>
+        <ul id="simple-seasons-tabs">
+          <li class="b-simple_season__item active" data-tab_id="1"></li>
+          <li class="b-simple_season__item" data-tab_id="2"></li>
+        </ul>
+        <ul id="simple-episodes-list-1" class="b-simple_episodes__list">
+          <li class="b-simple_episode__item active" data-id="23" data-season_id="1" data-episode_id="1"></li>
+          <li class="b-simple_episode__item" data-id="23" data-season_id="1" data-episode_id="2"></li>
+        </ul>
+        <ul id="simple-episodes-list-2" class="b-simple_episodes__list" style="display:none">
+          <li class="b-simple_episode__item" data-id="23" data-season_id="2" data-episode_id="1"></li>
+        </ul>
+    """
+    private val voicesHtml = """
+        <ul id="translators-list">
+          <li class="b-translator__item" data-translator_id="5">B</li>
+          <li class="b-translator__item active" data-translator_id="8">A</li>
+        </ul>
+    """
+
+    @Test fun singleVoiceUsesBothSeasonsWithoutAjax() = runBlocking {
+        var requests = 0
+        val source = client { requests++; seriesHtml }
+        val catalogue = source.episodeCatalogue(source.details(seriesTitle))
+        assertEquals(1, requests)
+        assertFalse(catalogue.incomplete)
+        assertEquals(listOf(HdRezkaEpisode(1, 1), HdRezkaEpisode(1, 2), HdRezkaEpisode(2, 1)), catalogue.episodes)
+    }
+
+    @Test fun onlyActiveVoiceUsesInlineEpisodesAndOtherVoicesCanHaveDifferentEpisodes() = runBlocking {
+        val details = HdRezkaParser.details(Jsoup.parse(voicesHtml + seriesHtml), seriesTitle)
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val source = client { request ->
+            requests.add(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+            JSONObject().put("episodes", """<li class="b-simple_episode__item" data-season_id="3" data-episode_id="1"></li>""").toString()
+        }
+        val catalogue = source.episodeCatalogue(details)
+        assertEquals(listOf("action=get_episodes&id=23&translator_id=5"), requests)
+        assertEquals(listOf(8), catalogue.translationsFor(HdRezkaEpisode(2, 1)).map { it.id })
+        assertEquals(listOf(5), catalogue.translationsFor(HdRezkaEpisode(3, 1)).map { it.id })
+        val partial = client { throw IOException("offline") }.episodeCatalogue(details)
+        assertTrue(partial.incomplete)
+        assertEquals(3, partial.episodes.size)
+    }
+
+    @Test fun ambiguousVoiceOrBrokenSeasonListsFallBackToAjax() = runBlocking {
+        val samples = listOf(
+            voicesHtml.replace("item active", "item") + seriesHtml,
+            voicesHtml.replace("item\"", "item active\"") + seriesHtml,
+            voicesHtml.replace("id=\"8\"", "id=\"7\"") + seriesHtml,
+            seriesHtml.replace("data-id=\"23\"", "data-id=\"24\""),
+            seriesHtml.replace("data-episode_id=\"2\"", "data-episode_id=\"3\""),
+            seriesHtml.substringBefore("<ul id=\"simple-episodes-list-2")
+        )
+        var requests = 0
+        val source = client {
+            requests++
+            JSONObject().put("episodes", """<li class="b-simple_episode__item" data-season_id="4" data-episode_id="1"></li>""").toString()
+        }
+        for (html in samples) {
+            val details = HdRezkaParser.details(Jsoup.parse(html), seriesTitle)
+            assertEquals(listOf(HdRezkaEpisode(4, 1)), source.episodes(details, details.translations.last()))
+        }
+        assertEquals(samples.size, requests)
+    }
+
+    @Test fun cataloguePreservesRatingsAndOnlyDeduplicatesCanonicalLocalTitles() {
+        val html = card("/films/12-film.html?ref=home#top", "Фильм", "2024")
+            .replace("2024", """2024<span class="rating">7,5</span>""") +
+            card("/films/12-film.html", "Повтор", "2024") +
+            card("https://user@catalog.example/films/13-test.html", "Чужой", "2025") +
+            card("https://catalog.example:8443/films/14-test.html", "Другой порт", "2026") +
+            card("/series/15-test.html", "Сериал", "2023")
+        val titles = HdRezkaParser.titles(Jsoup.parse(html, origin.toString()), origin)
+        assertEquals(listOf("Фильм", "Сериал"), titles.map { it.title })
+        assertEquals(listOf("7.5", ""), titles.map { it.rating })
+        assertEquals(origin.resolve("/films/12-film.html"), titles.first().url)
+    }
+
+    @Test fun quickTitlesResolveRelativeLinksAndRejectForeignAndCredentialedUrls() {
+        val html = """<div class="b-search__live_section"><ul>
+            <li><a href="12-film.html">Local</a></li>
+            <li><a href="//other.example/films/13-film.html">Foreign</a></li>
+            <li><a href="//user@catalog.example/films/14-film.html">Credentials</a></li>
+        </ul></div>"""
+        val document = Jsoup.parse(html, "https://catalog.example/films/")
+        assertEquals(origin.resolve("/films/12-film.html"), HdRezkaParser.quickTitles(document, origin).single().url)
     }
 
     private fun client(

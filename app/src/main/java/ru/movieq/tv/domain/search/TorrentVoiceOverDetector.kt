@@ -2,17 +2,7 @@ package ru.movieq.tv.domain.search
 
 import java.util.Locale
 
-/**
- * Оптимизации производительности (см. также doc-комментарий [ru.movieq.tv.domain.search.TorrentSorter]):
- * detectAll() вызывается для КАЖДОГО найденного результата поиска (до нескольких
- * сотен раздач за один поиск по 10 страницам RuTracker), поэтому:
- *  1. Регулярные выражения нормализации текста компилируются один раз при
- *     загрузке класса (companion val), а не заново на каждый вызов normalize().
- *  2. Ключевые слова алиасов (needles) нормализуются один раз при загрузке
- *     класса, а не на каждый вызов containsAny() для каждого элемента —
- *     раньше normalize(needle) пересчитывался заново для ~50 статических
- *     строк на каждую раздачу.
- */
+/** The first match supplies the row label. The filter keeps every matching label in priority order. */
 object TorrentVoiceOverDetector {
     const val OTHER = "Остальные"
 
@@ -26,27 +16,19 @@ object TorrentVoiceOverDetector {
     }
 
     fun detect(title: String?): String {
-        return detectAll(title).firstOrNull() ?: OTHER
+        val text = normalize(title)
+        if (text.isEmpty()) return OTHER
+        val padded = " $text "
+        return POPULAR_ALIASES.firstOrNull { it.matches(padded) }?.label ?: OTHER
     }
 
-    // БАГ: раньше сопоставление шло через обычный normalized.contains(needle) —
-    // обычную проверку подстроки БЕЗ учёта границ слов. Часть needle-ов короткие
-    // и неоднозначные ("dub", "rhs", "orig", "mvo") — например, "dub" является
-    // подстрокой слова "dubstep" (музыкальный жанр, встречается в названиях
-    // концертных/музыкальных раздач), поэтому такая раздача ошибочно получала бы
-    // тег озвучки "Дубляж", хотя к дубляжу отношения не имеет. Та же самая
-    // категория ошибки уже была найдена и исправлена в
-    // RuTrackerParser.containsAny() (см. комментарий там про "тв"/"nf"/"rip") —
-    // здесь используется тот же приём: и текст, и needle обрамляются пробелами,
-    // поэтому короткие needle сопоставляются только как отдельные слова, а не
-    // как подстрока внутри произвольного слова.
     fun detectAll(title: String?): List<String> {
         val normalized = normalize(title)
         if (normalized.isEmpty()) return emptyList()
         val paddedNormalized = " $normalized "
 
         return POPULAR_ALIASES
-            .filter { alias -> alias.normalizedNeedles.any { needle -> paddedNormalized.contains(" $needle ") } }
+            .filter { it.matches(paddedNormalized) }
             .map { it.label }
             .distinct()
     }
@@ -63,17 +45,15 @@ object TorrentVoiceOverDetector {
         .lowercase(Locale.ROOT)
         .replace('ё', 'е')
         .replace(NON_ALPHANUMERIC_REGEX, " ")
-        .replace(WHITESPACE_REGEX, " ")
         .trim()
 
     private class Alias(val label: String, needles: Array<String>) {
-        // Вычисляется один раз при инициализации companion object, а не на
-        // каждый вызов detectAll() для каждой раздачи.
-        val normalizedNeedles: List<String> = needles.map(::normalize)
+        // Match whole words so that e.g. "dubstep" never counts as "dub".
+        private val words = needles.map { " ${normalize(it)} " }.distinct()
+        fun matches(padded: String) = words.any { padded.contains(it) }
     }
 
     private val NON_ALPHANUMERIC_REGEX = Regex("[^0-9a-zа-я]+")
-    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val POPULAR_ALIASES = arrayListOf<Alias>(
         Alias("Red Head Sound", arrayOf("red head sound", "redheadsound", "rhs")),

@@ -44,11 +44,12 @@ internal object HdRezkaSite {
             .build()
     }
 
-    fun isSameOrigin(origin: HttpUrl, address: String): Boolean {
-        val url = address.toHttpUrlOrNull() ?: return false
-        return url.isHttps && url.host == origin.host && url.port == origin.port &&
+    fun isSameOrigin(origin: HttpUrl, address: String): Boolean =
+        address.toHttpUrlOrNull()?.let { isSameOrigin(origin, it) } == true
+
+    fun isSameOrigin(origin: HttpUrl, url: HttpUrl): Boolean =
+        url.isHttps && url.host == origin.host && url.port == origin.port &&
             url.username.isEmpty() && url.password.isEmpty()
-    }
 
     fun isCleartextPoster(url: HttpUrl): Boolean =
         !url.isHttps && url.host == POSTER_CDN && url.port == 80 &&

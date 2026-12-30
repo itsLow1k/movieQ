@@ -55,6 +55,7 @@ import org.junit.Rule
 import org.junit.Test
 import ru.movieq.tv.data.source.hdrezka.HdRezkaQuality
 import ru.movieq.tv.data.source.hdrezka.HdRezkaProgress
+import ru.movieq.tv.data.source.hdrezka.HdRezkaHttpException
 import ru.movieq.tv.data.source.hdrezka.HdRezkaTranslation
 import ru.movieq.tv.data.source.hdrezka.HdRezkaSubtitle
 import ru.movieq.tv.data.source.hdrezka.HdRezkaEpisode
@@ -725,6 +726,42 @@ class HdRezkaPlaybackUiTest {
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         parameters.assertIsFocused()
         compose.runOnIdle { assertFalse(playbackStarted) }
+    }
+
+    @Test fun unavailableEpisodeRetriesOnlyOnConfirmation() {
+        var attempts = 0
+        val player = startEpisodePair {
+            if (++attempts == 1) throw HdRezkaHttpException(503, "HTTP 503")
+        }
+        waitForEpisode(player, "first.wav")
+        val remote = InstrumentationRegistry.getInstrumentation()
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_NEXT)
+        compose.onNodeWithText("Сервер HDRezka временно недоступен", substring = true).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, attempts)
+            assertTrue(!player.playWhenReady)
+        }
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitForEpisode(player, "second.wav")
+        compose.runOnIdle { assertEquals(2, attempts) }
+        compose.onNodeWithText("Повторить").assertDoesNotExist()
+    }
+
+    @Test fun cancellingUnavailableEpisodeResumesCurrentStream() {
+        var attempts = 0
+        val player = startEpisodePair {
+            attempts++
+            throw HdRezkaHttpException(503, "HTTP 503")
+        }
+        waitForEpisode(player, "first.wav")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_NEXT)
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNodeWithText("Повторить").assertDoesNotExist()
+        waitForEpisode(player, "first.wav")
+        compose.runOnIdle {
+            assertEquals(1, attempts)
+            assertTrue(player.playWhenReady)
+        }
     }
 
     @Test fun previousEpisodeFailureDoesNotBlockTheNextEpisode() {

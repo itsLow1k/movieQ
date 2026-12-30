@@ -32,6 +32,10 @@ internal class JsonApiTransport(
             params.forEach { (key, value) -> addQueryParameter(key, value) }
         }.build()
         val request = Request.Builder().url(url).header("Accept", "application/json").apply {
+            // These public JacRed servers reject OkHttp's default User-Agent.
+            if (url.host == "jac.red" || url.host == "jacred.su") {
+                header("User-Agent", "Mozilla/5.0 (Linux; Android TV) movieQ")
+            }
             if (apiKey.isNotEmpty()) {
                 require(RuTrackerInteraction.isValidApiKey(apiKey)) { "$name: недопустимые символы в API-ключе" }
                 header("X-Api-Key", apiKey)

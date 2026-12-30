@@ -1,11 +1,24 @@
 package ru.movieq.tv.data.source.rutracker
 
 import ru.movieq.tv.config.RuTrackerSite
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuTrackerParserScriptTest {
+    @Test
+    fun fallbackDecodesSearchTextOnceLikeWebView() {
+        val row = """
+            <tr><td><div class="f-name"><a href="tracker.php?f=7">Зарубежное кино</a></div></td>
+            <td><a href="viewtopic.php?t=42">Фильм &#937; &#x1F4CC; &amp;gt; [2024, WEB-DL, 1080p]</a></td>
+            <td><a href="dl.php?t=42">2.5&nbsp;GB &#8595;</a></td></tr>
+        """.trimIndent()
+        val item = RuTrackerParser().parseTorrentItems(row).single()
+        assertEquals("Фильм Ω 📌 &gt; [2024, WEB-DL, 1080p]", item.title)
+        assertEquals("2.5 GB ↓", item.size)
+    }
+
     @Test
     fun extractionScriptSelectsTopicFromDownloadRowsWithoutRequiringTorTopicClass() {
         val script = RuTrackerParser().buildCombinedExtractionScript()
@@ -57,6 +70,7 @@ class RuTrackerParserScriptTest {
         java.io.File("build/test-fixtures/fetch-lifecycle.js").apply {
             requireNotNull(parentFile).mkdirs()
             writeText("// Origin: ${site.origin}\n$script")
+            resolveSibling("first-page.js").writeText(RuTrackerParser().buildCombinedExtractionScript())
             resolveSibling("auth-lifecycle.js").writeText(RuTrackerPagePolicy.authInspectionScript(true, site))
         }
     }

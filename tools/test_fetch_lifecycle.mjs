@@ -7,6 +7,7 @@ import path from 'node:path';
 const fixture = process.argv[2] ?? 'app/build/test-fixtures/fetch-lifecycle.js';
 const script = fs.readFileSync(fixture, 'utf8');
 const auth = fs.readFileSync(path.join(path.dirname(fixture), 'auth-lifecycle.js'), 'utf8');
+const firstPageScript = fs.readFileSync(path.join(path.dirname(fixture), 'first-page.js'), 'utf8');
 const origin = new URL(script.split('\n', 1)[0].replace(/^\/\/ Origin: /, '')).origin;
 const firstPage = origin + '/forum/tracker.php?nm=x';
 const normalHtml = '<html><body><a href="login.php?logout">Logout</a><form action="tracker.php"><table id="tor-tbl"></table></form></body></html>';
@@ -226,4 +227,27 @@ for (const date of ['04.12.2026 12:45', '10-Ноя-26', 'Вчера 13:15', ''])
   assert.equal(h.events[0][0], 'results');
   assert.equal(JSON.parse(h.events[0][3])[0].addedDate, date);
 }
-console.log('PASS: 29 generated-JS lifecycle scenarios; synthetic responses only, no network.');
+// A probe must still report session problems while the document is loading.
+for (const [readyState, html, problem, scan] of [
+  ['loading', normalHtml, /^$/, false],
+  ['loading', '<input name="captcha">', /капчу/, false],
+  ['complete', '<input name="login_username">', /войти/i, false],
+  ['interactive', normalHtml, /^$/, true],
+]) {
+  const selectors = [];
+  const location = new URL(firstPage);
+  const document = {
+    readyState, documentElement: { outerHTML: html }, body: { textContent: '' },
+    querySelectorAll(selector) {
+      selectors.push(selector);
+      return selector === 'a[href]' && html === normalHtml ? [{ getAttribute: () => 'login.php?logout' }] : [];
+    },
+  };
+  const result = JSON.parse(vm.runInNewContext(firstPageScript, { document, location, window: { location }, URL }));
+  assert.equal(result.pageUrl, firstPage);
+  assert.equal(result.ready, readyState !== 'loading');
+  assert.match(result.sessionProblem, problem);
+  assert.equal(selectors.includes('tr'), scan);
+  assert.equal(selectors.some(s => s.includes('start=')), scan);
+}
+console.log('PASS: 33 generated-JS lifecycle scenarios; synthetic responses only, no network.');

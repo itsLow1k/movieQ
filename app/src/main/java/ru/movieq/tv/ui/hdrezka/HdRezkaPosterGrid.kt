@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -74,6 +75,22 @@ internal fun HdRezkaPosterGrid(
     }
 }
 
+private val releaseYear = Regex("""^(?:18|19|20)\d{2}(?=\s*(?:,|$))""")
+
+@Composable
+internal fun HdRezkaPosterCaption(title: HdRezkaTitle, modifier: Modifier) {
+    val metadata = title.metadata.trim()
+    val year = releaseYear.find(metadata)?.value.orEmpty()
+    val heading = listOf(title.type, year).filter(String::isNotBlank).joinToString(" · ")
+    val extra = metadata.removePrefix(year).trimStart(' ', ',')
+    if (heading.isEmpty() && extra.isEmpty()) return
+    Column(modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.8f))
+        .padding(horizontal = 6.dp, vertical = 4.dp)) {
+        if (heading.isNotEmpty()) TvScreenLabel(heading, 13, Color.White, weight = FontWeight.SemiBold, maxLines = 1)
+        if (extra.isNotEmpty()) TvScreenLabel(extra, 12, Color.White, maxLines = 1)
+    }
+}
+
 @Composable
 private fun HdRezkaPosterTile(
     title: HdRezkaTitle,
@@ -109,12 +126,15 @@ private fun HdRezkaPosterTile(
                 } else {
                     TvPosterPlaceholder(Modifier.size(80.dp, 88.dp).testTag("hdrezka-poster-placeholder"))
                 }
+                HdRezkaPosterCaption(title, Modifier.align(Alignment.BottomCenter))
             }
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             TvScreenLabel(title.title, 16, TvScreenColors.text, weight = FontWeight.SemiBold, minLines = 2, maxLines = 2)
-            val caption = listOf(title.type, title.metadata).filter(String::isNotBlank).distinct().joinToString(" · ")
-            TvScreenLabel(caption, 14, TvScreenColors.secondaryText, maxLines = 1)
+            if (!artwork) {
+                val caption = listOf(title.type, title.metadata).filter(String::isNotBlank).distinct().joinToString(" · ")
+                TvScreenLabel(caption, 14, TvScreenColors.secondaryText, maxLines = 1)
+            }
         }
     }
 }

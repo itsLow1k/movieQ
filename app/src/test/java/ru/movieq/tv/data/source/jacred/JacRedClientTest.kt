@@ -22,6 +22,18 @@ import ru.movieq.tv.domain.model.TorrentSource
 import ru.movieq.tv.ui.state.AuthUiState
 
 class JacRedClientTest {
+    @Test fun compatibilityUserAgentIsLimitedToAffectedHosts() = runBlocking {
+        for (host in listOf("jac.red", "jacred.su", "jac.red.example")) {
+            val http = OkHttpClient.Builder().addInterceptor {
+                val request = it.request()
+                val expected = if (host == "jac.red.example") null else "Mozilla/5.0 (Linux; Android TV) movieQ"
+                assertEquals(expected, request.header("User-Agent"))
+                response(request, """{"Results":[]}""")
+            }.build()
+            assertTrue(JacRedClient("https://$host", httpClient = http).checkAvailability())
+        }
+    }
+
     @Test fun trackerDiscoveryUsesItsOwnServersKeyAndNormalizesNames() = runBlocking {
         val catalog = client {
             assertEquals("/prefix/api/v1.0/trackers", it.url.encodedPath)

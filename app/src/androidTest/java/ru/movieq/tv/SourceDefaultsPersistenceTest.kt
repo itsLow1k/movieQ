@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import ru.movieq.tv.config.JacRedServers
 import ru.movieq.tv.data.settings.JacRedServerProfile
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -333,15 +334,15 @@ class SourceDefaultsPersistenceTest {
     @Test fun freshDefaultsApplyWithoutOverwritingCustomOrExplicitlyRemovedAddresses() = isolated { context, store ->
         val fresh = AppPreferences(context, store)
         assertEquals("rutracker.net", fresh.ruTrackerSite.host)
-        assertEquals("https://jac.red", fresh.ruTrackerInteraction.jacRedUrl)
+        assertEquals(JacRedServers.DEFAULT_URL, fresh.ruTrackerInteraction.jacRedUrl)
         fresh.saveRuTrackerSite(requireNotNull(RuTrackerSite.fromInput("mirror.example")))
         fresh.saveApiServer(fresh.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED, jacRedUrl = "https://own.example", jacRedApiKey = "own-key"))
         val restored = AppPreferences(context, store)
         assertEquals("mirror.example", restored.ruTrackerSite.host)
         assertEquals("https://own.example", restored.ruTrackerInteraction.jacRedUrl)
         assertEquals("own-key", restored.ruTrackerInteraction.jacRedApiKey)
-        restored.saveApiServer(restored.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED).withJacRedServer("jac.red"))
-        assertTrue(restored.deleteJacRedServer("jac.red"))
+        restored.saveApiServer(restored.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED).withJacRedServer(JacRedServers.DEFAULT_URL))
+        assertTrue(restored.deleteJacRedServer(JacRedServers.DEFAULT_URL))
         assertEquals("", AppPreferences(context, store).ruTrackerInteraction.jacRedUrl)
     }
 

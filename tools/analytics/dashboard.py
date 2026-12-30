@@ -21,7 +21,7 @@ from pathlib import Path
 
 DB = "/var/lib/movieq/metrics.db"
 AUTH = Path("/var/lib/movieq-auth/htpasswd")
-ORIGIN = "https://201.58.134.83:8443"
+ORIGIN = "https://163.5.153.40:8443"
 PASSWORD_PAGE = Path(__file__).with_name("password.html").read_text(encoding="utf-8")
 TEMPLATE = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
 REGIONS = {r["alpha_2"] for r in json.loads(
@@ -193,17 +193,56 @@ def diagnostic_panel(db, start, days, query):
     return diagnostics.render(rows[:100], form)
 
 
+def activity_chart(start, days, series):
+    peak = max((max(values) for values in series.values()), default=0)
+    if not peak:
+        return '<div class="empty">За этот период нет отчётов о запусках и поисках</div>'
+    bars = []
+    for offset in range(days):
+        day = start + timedelta(days=offset)
+        launches, searches = series.get(day.isoformat(), (0, 0))
+        tip = f"{day:%d.%m} · запусков {launches} · поисков {searches}"
+        bars.append(f'<div class="pair" title="{tip}" tabindex="0" data-tip="{tip}" role="img" aria-label="{tip}">'
+                    f'<i style="height:{100*launches/peak:.2f}%"></i>'
+                    f'<i style="height:{100*searches/peak:.2f}%"></i></div>')
+    return f'<div class="scale">{peak:,}</div><div class="chart">{"".join(bars)}</div>'
+
+
+def indicators(data):
+    return (data["actions"].get("launch", 0), sum(data["source"].values()),
+            data["update"].get("upgraded", 0),
+            sum(data["errors"].values()) + data["update"].get("failed", 0))
+
+
+def summary_cards(groups, previous):
+    labels = ("Запуски", "Поиски", "Обновились¹", "Ошибки²")
+    cards = []
+    for label, now, old in zip(labels, indicators(groups), indicators(previous)):
+        delta = f"{(now-old)*100/old:+.1f} %".replace(".", ",") if old else "Ранее — 0"
+        cards.append(f'<article>{label}<strong>{now:,}</strong><small>{delta}</small></article>')
+    return "".join(cards)
+
+
 def dashboard(today, days, query=None):
     start = today - timedelta(days=days - 1)
     groups = {key: {} for key in GROUPS}
     with closing(connect()) as db:
         for key, bucket, n in db.execute(
-                "SELECT metric,bucket,sum(n) FROM totals WHERE day>=? AND metric!='diag' GROUP BY metric,bucket ORDER BY 3 DESC",
-                (start.isoformat(),)):
+                "SELECT metric,bucket,sum(n) FROM totals WHERE day BETWEEN ? AND ? AND metric!='diag' GROUP BY metric,bucket ORDER BY 3 DESC",
+                (start.isoformat(), today.isoformat())):
             groups[key][bucket] = n
         failures = diagnostic_panel(db, start, days, query or {})
-        launches = dict(db.execute("SELECT day,n FROM totals WHERE metric='actions' AND bucket='launch' AND day>=?",
-                                   (start.isoformat(),)))
+        previous = {key: {} for key in ("actions", "source", "update", "errors")}
+        for key, bucket, n in db.execute(
+                "SELECT metric,bucket,sum(n) FROM totals WHERE day>=? AND day<? "
+                "AND metric IN ('actions','source','update','errors') GROUP BY metric,bucket",
+                ((start - timedelta(days=days)).isoformat(), start.isoformat())):
+            previous[key][bucket] = n
+        series = {day: (launch, search) for day, launch, search in db.execute(
+            "SELECT day, sum(CASE WHEN metric='actions' THEN n ELSE 0 END), "
+            "sum(CASE WHEN metric='source' THEN n ELSE 0 END) FROM totals WHERE day BETWEEN ? AND ? "
+            "AND ((metric='actions' AND bucket='launch') OR metric='source') GROUP BY day",
+            (start.isoformat(), today.isoformat()))}
         minute = int(time.time() // 60)
         last = db.execute("SELECT max(minute) FROM traffic WHERE accepted>0").fetchone()[0]
         accepted, repeated, rejected = db.execute(
@@ -247,18 +286,16 @@ def dashboard(today, days, query=None):
             rows += "<details><summary>По дням · UTC</summary>" + "".join(
                 f'<div class="row"><span>{day} · {escape(v)}</span><b>{n}</b></div>'
                 f'<meter value="{n}" max="{daily_peak}"></meter>' for day, v, n in daily) + "</details>"
-        cards.append(f'<section><h2>{name}</h2>{rows or "<small>Нет отчётов</small>"}</section>')
-    bars = ""
-    peak = max(launches.values(), default=1)
-    for offset in range(days):
-        day = start + timedelta(days=offset)
-        n = launches.get(day.isoformat(), 0)
-        bars += f'<div title="{day} · {n}" style="height:{max(2, n*100/peak)}%"></div>'
-    summary = [("Запуски", sum(launches.values())), ("Поиски", sum(groups["source"].values())),
-               ("Обновились¹", groups["update"].get("upgraded", 0)), ("Ошибки²", sum(groups["errors"].values()) + groups["update"].get("failed", 0))]
+        cards.append(f'<section id="{key}"><h2>{name}</h2>{rows or "<small>Нет отчётов</small>"}</section>')
+    if not any(groups.values()):
+        cards = ['<section class="intro"><h2>Пока нет данных за выбранный период</h2>'
+                 '<p>После первого отчёта здесь появятся источники поиска, версии, устройства и регионы. '
+                 'Если приложение уже используется, проверьте период и адрес сервера в установленной сборке.</p>'
+                 '<a href="/sources">Настроить списки источников →</a></section>']
+    bars = activity_chart(start, days, series)
     return TEMPLATE.format(last_report=last_report, accepted=accepted or 0, repeated=repeated or 0,
-        rejected=rejected or 0, days=days, cards="".join(cards), bars=bars, start=start, end=today, failures=failures,
-        summary="".join(f"<article>{label}<strong>{n:,}</strong></article>" for label, n in summary),
+        rejected=rejected or 0, days=days, cards="".join(cards), bars=bars, empty="" if any(groups.values()) else "hidden", start=start, end=today, failures=failures,
+        summary=summary_cards(groups, previous),
         filters="".join(f'<a aria-current="{str(days == period).lower()}" href="/?days={period}">{period} дн.</a>'
                         for period in (1, 7, 30, 90))).encode()
 
@@ -273,8 +310,8 @@ def change_password(body):
         return "Заполните все три поля."
     if new != confirm:
         return "Новые пароли не совпадают."
-    if len(new) < 12 or len(new.encode()) > 72 or not new.isprintable() or not new.strip():
-        return "Используйте от 12 печатных символов и не более 72 байт."
+    if len(new.encode()) > 72 or not new.isprintable() or not new.strip():
+        return "Введите непустой пароль из печатных символов длиной до 72 байт."
     if len(current.encode()) > 72 or not current.isprintable():
         return "Неверный текущий пароль."
     with AUTH.with_suffix(".lock").open("a") as lock:

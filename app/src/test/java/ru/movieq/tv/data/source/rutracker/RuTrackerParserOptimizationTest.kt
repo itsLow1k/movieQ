@@ -2,6 +2,7 @@ package ru.movieq.tv.data.source.rutracker
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import ru.movieq.tv.domain.model.TorrentItem
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
@@ -11,7 +12,7 @@ class RuTrackerParserOptimizationTest {
         val before = RuTrackerParserBeforeOptimization()
         val pages = listOf("harry-potter-results", "anime", "series-one", "series-two", "tutorials").map { name ->
             val html = requireNotNull(javaClass.getResource("/rutracker/$name-sanitized.html")).readText()
-            html to before.parseTorrentItems(html)
+            html to before.parseTorrentItems(html).withDecodedSearchText()
         }
         val workers = Executors.newFixedThreadPool(4)
         try {
@@ -33,4 +34,12 @@ class RuTrackerParserOptimizationTest {
         assertEquals(1, expected.size)
         assertEquals(expected, RuTrackerParser().parseTorrentItems(html))
     }
+}
+
+/** Only the encoded title and download arrow differ from the original fixtures. */
+internal fun List<TorrentItem>.withDecodedSearchText() = map { item ->
+    item.copy(
+        title = org.jsoup.parser.Parser.unescapeEntities(item.title, false),
+        size = item.size.replace("&#8595;", "↓")
+    )
 }

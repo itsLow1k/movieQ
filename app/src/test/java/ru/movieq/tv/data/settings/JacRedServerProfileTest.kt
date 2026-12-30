@@ -27,7 +27,7 @@ class JacRedServerProfileTest {
     }
     @Test fun choosingAPublicSuggestionAtTheLimitDoesNotEvictASavedServer() {
         val saved = List(JacRedServerProfile.MAX_SAVED) { JacRedServerProfile("https://$it.example", "key-$it") }
-        val updated = JacRedServerProfile.upsert(saved, JacRedServerProfile("https://jac.red"))
+        val updated = JacRedServerProfile.upsert(saved, JacRedServerProfile(JacRedServers.DEFAULT_URL))
         assertEquals(saved, updated)
         assertEquals(saved, JacRedServerProfile.decode(JacRedServerProfile.encode(updated)))
     }

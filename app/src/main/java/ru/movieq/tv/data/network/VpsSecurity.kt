@@ -9,7 +9,7 @@ import okio.ByteString.Companion.decodeHex
 import okio.ByteString.Companion.toByteString
 
 internal object VpsSecurity {
-    private const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7T1NeaW7LvZ3xP5INgv+baOziMf8sZbuESKZD+7dkrPsuT8tOikZM4xTgO9lMaj/SEhc8AMfP3XMOlh9kMc49A=="
+    private const val PUBLIC_KEY = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEV+JwmT6G/Sj//L8DcQmukjPprxQXXaUU7051WiVlg9SCMg00bUGMOkFyVPsDasuWQK6o3JHWsi76IlxfZK4CQA=="
     private val random by lazy { SecureRandom() }
 
     fun checkList(text: String, revision: Long, signature: String) {

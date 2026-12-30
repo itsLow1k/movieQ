@@ -382,9 +382,9 @@ class JacRedModeUiTest {
         compose.onNodeWithTag("delete-server:${other.url}").performClick()
         compose.onNodeWithText("Удалить сервер", substring = false).performClick()
         compose.waitUntil(5_000) { AppPreferences(context).getJacRedServers().none { it.url == other.url } }
-        compose.onNodeWithTag("delete-server:https://jac.red").performScrollTo().performClick()
+        compose.onNodeWithTag("delete-server:${JacRedServers.DEFAULT_URL}").performScrollTo().performClick()
         compose.onNodeWithText("Удалить сервер", substring = false).performClick()
-        compose.waitUntil(5_000) { "https://jac.red" in AppPreferences(context).getHiddenJacRedServers() }
+        compose.waitUntil(5_000) { JacRedServers.DEFAULT_URL in AppPreferences(context).getHiddenJacRedServers() }
         val last = JacRedServers.publicUrls.last()
         val previousHost = JacRedServers.publicUrls.dropLast(1).last().removePrefix("https://")
         compose.onNodeWithTag("delete-server:$last").performScrollTo().performClick()
@@ -394,7 +394,7 @@ class JacRedModeUiTest {
         compose.onNode(hasText(previousHost, substring = false) and hasClickAction()).assertIsFocused()
         compose.onNodeWithText("Закрыть", substring = false).performClick()
         openServerList()
-        compose.onNodeWithTag("delete-server:https://jac.red").assertDoesNotExist()
+        compose.onNodeWithTag("delete-server:${JacRedServers.DEFAULT_URL}").assertDoesNotExist()
         compose.onNodeWithTag("delete-server:${other.url}").assertDoesNotExist()
         assertEquals(url, AppPreferences(context).ruTrackerInteraction.jacRedUrl)
         assertEquals(key, AppPreferences(context).ruTrackerInteraction.jacRedApiKey)
@@ -421,8 +421,8 @@ class JacRedModeUiTest {
         compose.onNodeWithText("Серверов пока нет", substring = false).assertExists()
         compose.onNodeWithText("Серверов пока нет", substring = false).assertIsDisplayed()
         compose.onNodeWithText("Добавить сервер", substring = false).assertIsFocused()
-        reloaded.saveApiServer(reloaded.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED, jacRedUrl = "https://jac.black"))
-        assertFalse("https://jac.black" in AppPreferences(context).getHiddenJacRedServers())
+        reloaded.saveApiServer(reloaded.ruTrackerInteraction.copy(mode = SourceSearchMode.JACRED, jacRedUrl = JacRedServers.DEFAULT_URL))
+        assertFalse(JacRedServers.DEFAULT_URL in AppPreferences(context).getHiddenJacRedServers())
     }
 
     @Test fun customServerAndKeyPersistAndPreviousServersKeyIsKeptSeparate() {

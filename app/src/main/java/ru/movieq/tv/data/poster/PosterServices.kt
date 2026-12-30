@@ -44,7 +44,7 @@ class PosterServices private constructor(context: Context) : PosterLoader {
         memoryLimit = 128 * 1024, diskLimit = 1024 * 1024), { query, _ -> api.fetchTvmaze(query) })
     val problem = repository.problem
     internal val hdRezkaLoader = HdRezkaPosterLoader(
-        PosterCache(File(context.cacheDir, "hdrezka-catalog-v1"), memoryLimit = 256 * 1024)
+        PosterCache(File(context.cacheDir, "hdrezka-catalog-v1"), memoryLimit = 256 * 1024), scope = scope
     )
     private val hdRezkaPosters = PosterCache(File(context.cacheDir, "hdrezka-posters-v1"),
         memoryLimit = 256 * 1024, diskLimit = 6 * 1024 * 1024)

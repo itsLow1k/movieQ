@@ -156,25 +156,23 @@ internal class RuTrackerWebSearch(
         fun active(): Boolean = isSearchInProgress() && generation == initialSearchGeneration &&
             view === challengeController.getWebView() && !challengeController.isShowing() && !initialExtractionAccepted &&
             initialProbeGuard.accepts(request, challengeController.documentGeneration, view.url)
-        safeEvaluateJavascript(view, parser.buildCombinedExtractionScript()) { json ->
-            if (!active()) return@safeEvaluateJavascript
-            val combined = parseCombinedWithTiming(json)
+        readSearchPage(view, ::active) { combined ->
             if (combined.pageUrl != requestedUrl) {
                 initialProbeGuard.invalidate()
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (combined.sessionProblem.isNotEmpty()) {
                 initialProbeGuard.invalidate()
                 showSearchChallengeWebView(combined.sessionProblem)
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (!combined.ready) {
                 initialProbeGuard.invalidate()
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (!RuTrackerPagePlanner.isTrustedSearchUrl(view.url, parser.site)) {
                 initialProbeGuard.invalidate()
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (combined.canReadResults) {
                 initialExtractionAccepted = true
@@ -183,7 +181,7 @@ internal class RuTrackerWebSearch(
                 currentWebViewPageUrl = view.url
                 addUniqueSearchItems(combined.items)
                 startRemainingPagesFetch(view, view.url.orEmpty(), combined.pagination.nextUrl.trim(), combined.pagination.maxStart, query, closeChallenge = false)
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             parseHtmlFallback(view, query, request, visible = false, ::active)
         }
@@ -215,13 +213,11 @@ internal class RuTrackerWebSearch(
         val request = visibleProbeGuard.begin(document, requestedUrl.orEmpty(), SystemClock.elapsedRealtime()) ?: return
         fun active() = generation == initialSearchGeneration && visibleWebView === challengeController.getWebView() &&
             visibleProbeGuard.accepts(request, challengeController.documentGeneration, visibleWebView.url)
-        safeEvaluateJavascript(visibleWebView, parser.buildCombinedExtractionScript()) { json ->
-            if (!active()) return@safeEvaluateJavascript
-            val combined = parseCombinedWithTiming(json)
+        readSearchPage(visibleWebView, ::active) { combined ->
             if (!combined.ready || combined.pageUrl != requestedUrl) {
                 visibleProbeGuard.invalidate()
                 callback.onStatus(false, "Дождитесь загрузки страницы")
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (combined.sessionProblem.isNotEmpty()) {
                 if (RuTrackerPagePolicy.requiresLogin(combined.sessionProblem)) callback.onLoginRequired()
@@ -229,22 +225,22 @@ internal class RuTrackerWebSearch(
                 visibleProbeGuard.invalidate()
                 callback.onStatus(false, combined.sessionProblem)
                 Toast.makeText(activity, combined.sessionProblem, Toast.LENGTH_LONG).show()
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (!RuTrackerPagePlanner.isTrustedSearchUrl(requestedUrl, parser.site)) {
                 visibleProbeGuard.invalidate()
                 if (combined.loggedIn) challengeController.loadSearchResults(query)
                 else Toast.makeText(activity, "Сначала завершите вход на сайте", Toast.LENGTH_LONG).show()
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             if (combined.canReadResults) {
                 challengeController.stopResultProbes()
                 visibleProbeGuard.invalidate()
                 persistSearchSessionIfAvailable()
-                if (resumePendingPagination(visibleWebView, combined.items)) return@safeEvaluateJavascript
+                if (resumePendingPagination(visibleWebView, combined.items)) return@readSearchPage
                 addUniqueSearchItems(combined.items)
                 startRemainingPagesFetch(visibleWebView, visibleWebView.url.orEmpty(), combined.pagination.nextUrl.trim(), combined.pagination.maxStart, query, closeChallenge = true)
-                return@safeEvaluateJavascript
+                return@readSearchPage
             }
             parseHtmlFallback(visibleWebView, query, request, visible = true, ::active)
         }
@@ -412,6 +408,19 @@ internal class RuTrackerWebSearch(
                 callback.onResults(query, collectedSearchItems, null)
             }
         }
+
+    private fun readSearchPage(
+        view: WebView, active: () -> Boolean, accept: (RuTrackerParser.CombinedSearchPageResult) -> Unit
+    ) {
+        safeEvaluateJavascript(view, parser.buildCombinedExtractionScript()) { json ->
+            if (!active()) return@safeEvaluateJavascript
+            scope.launch(Dispatchers.Main.immediate) {
+                val combined = withContext(Dispatchers.Default) { parseCombinedWithTiming(json) }
+                // The user may have navigated, closed the challenge or started another search.
+                if (active()) accept(combined)
+            }
+        }
+    }
 
     private fun parseCombinedWithTiming(json: String?): RuTrackerParser.CombinedSearchPageResult {
         val started = SystemClock.elapsedRealtimeNanos()

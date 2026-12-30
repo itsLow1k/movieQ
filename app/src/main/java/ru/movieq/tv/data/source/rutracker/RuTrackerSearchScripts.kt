@@ -18,11 +18,10 @@ internal class RuTrackerSearchScripts(private val site: RuTrackerSite) {
             "for(var i=0;i<rows.length&&arr.length<$MAX_PARSED_TORRENTS;i++){" +
             "var tr=rows[i];var dl=tr.querySelector('a[href*=\"dl.php?t=\"]');if(!dl||dl.closest('tr')!==tr)continue;" +
             "var dlRaw=dl.getAttribute('href')||dl.href||'';var dlMatch=dlRaw.match(/[?&]t=(\\d+)/);if(!dlMatch)continue;var topicId=dlMatch[1];" +
-            "var candidates=tr.querySelectorAll('a[href*=\"viewtopic.php?t=\"]');var a=null,bestLen=-1;" +
-            "for(var c=0;c<candidates.length;c++){var candidate=candidates[c];var candidateRaw=candidate.getAttribute('href')||candidate.href||'';var candidateMatch=candidateRaw.match(/[?&]t=(\\d+)/);if(!candidateMatch||candidateMatch[1]!==topicId)continue;var candidateTitle=(candidate.innerText||candidate.textContent||'').replace(/\\s+/g,' ').trim();var preferred=candidate.classList&&candidate.classList.contains('torTopic');var score=(preferred?100000:0)+candidateTitle.length;if(score>bestLen){a=candidate;bestLen=score;}}if(!a)continue;" +
+            "var candidates=tr.querySelectorAll('a[href*=\"viewtopic.php?t=\"]');var a=null,bestLen=-1,title='';" +
+            "for(var c=0;c<candidates.length;c++){var candidate=candidates[c];var candidateRaw=candidate.getAttribute('href')||candidate.href||'';var candidateMatch=candidateRaw.match(/[?&]t=(\\d+)/);if(!candidateMatch||candidateMatch[1]!==topicId)continue;var candidateTitle=(candidate.innerText||candidate.textContent||'').replace(/\\s+/g,' ').trim();var preferred=candidate.classList&&candidate.classList.contains('torTopic');var score=(preferred?100000:0)+candidateTitle.length;if(score>bestLen){a=candidate;bestLen=score;title=candidateTitle;}}if(!a)continue;" +
             "var raw=a.getAttribute('href')||a.href||'';var href='';" +
             "try{href=new URL(raw,baseUrl).href;}catch(e){href=raw;}" +
-            "var title=(a.innerText||a.textContent||'').replace(/\\s+/g,' ').trim();" +
             "if(!href||!title||seen[href])continue;seen[href]=true;" +
             "var dlHref='';" +
             "try{dlHref=new URL(dlRaw,baseUrl).href;}catch(e){dlHref=dlRaw;}if(!dlHref)continue;" +
@@ -46,7 +45,9 @@ internal class RuTrackerSearchScripts(private val site: RuTrackerSite) {
     private val combinedExtractionScript: String by lazy {
         "(function(){" +
             "var inspect=$documentInspectionFunction;var state=inspect(document);" +
-            "var extract=$documentExtractionFunction;var arr=state.problem?[]:extract(document,window.location.href);" +
+            // Keep reporting login and challenge state, but never scan rows that Kotlin will discard.
+            "if(!state.ready||state.problem){state.sessionProblem=state.searchProblem;state.pageUrl=location.href;return JSON.stringify(state);}" +
+            "var extract=$documentExtractionFunction;var arr=extract(document,window.location.href);" +
             "var current=new URL(window.location.href);" +
             "var currentStart=parseInt(current.searchParams.get('start')||'0',10)||0;" +
             "var bestStart=-1;var bestHref='';" +

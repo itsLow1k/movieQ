@@ -95,13 +95,16 @@ internal fun TitleCardPanel(
 }
 
 @Composable
-internal fun TitleDetailsPanel(name: String, description: String, close: () -> Unit) {
+internal fun TitleDetailsPanel(
+    name: String, description: String, focusText: Boolean = false, close: () -> Unit
+) {
+    val text = remember { FocusRequester() }
     val back = remember { FocusRequester() }
     val scroll = rememberScrollState()
     var focused by remember { mutableStateOf(false) }
     TitleCardPanel("Подробнее", close) {
         Column(
-            Modifier.weight(1f, fill = false).fillMaxWidth()
+            Modifier.weight(1f, fill = false).fillMaxWidth().focusRequester(text)
                 .onFocusChanged { focused = it.isFocused }
                 .tvPanelFrame(focused)
                 .onPreviewKeyEvent {
@@ -121,7 +124,7 @@ internal fun TitleDetailsPanel(name: String, description: String, close: () -> U
                 Modifier.testTag("title-full-description"))
         }
         TitleButton("Назад", Modifier.focusRequester(back), onClick = close)
-        LaunchedEffect(Unit) { back.requestFocus() }
+        LaunchedEffect(Unit) { (if (focusText) text else back).requestFocus() }
     }
 }
 

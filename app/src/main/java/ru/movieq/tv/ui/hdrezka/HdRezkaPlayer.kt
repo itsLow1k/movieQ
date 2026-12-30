@@ -83,6 +83,7 @@ import androidx.media3.ui.DefaultTrackNameProvider
 import androidx.media3.ui.PlayerView
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,6 +91,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import ru.movieq.tv.data.network.ExternalNetwork
 import ru.movieq.tv.data.settings.PlaybackPreferences
 import ru.movieq.tv.data.source.hdrezka.HdRezkaBrowserSession
+import ru.movieq.tv.data.source.hdrezka.HdRezkaHttpException
 import ru.movieq.tv.data.source.hdrezka.HdRezkaPremiumRequiredException
 import ru.movieq.tv.data.source.hdrezka.HdRezkaProgress
 import ru.movieq.tv.data.source.hdrezka.preferredQuality
@@ -101,6 +103,11 @@ import ru.movieq.tv.ui.main.HomeButton
 import ru.movieq.tv.ui.theme.TvLayout
 import ru.movieq.tv.ui.theme.TvScreenColors
 import ru.movieq.tv.ui.theme.tvPanel
+
+internal const val STREAM_UNAVAILABLE =
+    "Сервер HDRezka временно недоступен. Попробуйте ещё раз через несколько минут."
+
+internal fun Throwable.isStreamUnavailable() = this is HdRezkaHttpException && code == 503
 
 internal data class HdRezkaStream(
     val translation: HdRezkaTranslation,
@@ -196,6 +203,7 @@ internal fun HdRezkaPlaybackScreen(
     var loadingEpisode by remember(player) { mutableStateOf<PlaybackCommand?>(null) }
     var resumeAfterSwitch by remember(player) { mutableStateOf<Boolean?>(null) }
     var switchDeadline by remember(player) { mutableLongStateOf(0L) }
+    var retryDecision by remember(player) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var notice by remember(player) { mutableStateOf<String?>(null) }
     var failed by remember(player) { mutableStateOf(false) }
     val autoNext = remember(context) { SearchSourcePreferences(context).autoPlayNextEpisode }
@@ -304,22 +312,36 @@ internal fun HdRezkaPlaybackScreen(
     fun remainingSwitchTime() = (switchDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
 
     suspend fun <T : Any> resolveStream(failure: String, load: suspend () -> T): T? {
-        try {
-            val result = withTimeoutOrNull(remainingSwitchTime()) { load() }
-            if (result == null) {
-                Metrics.failure(FailureAt.STREAM, reason = FailureKind.TIMEOUT)
-                report("Время ожидания потока истекло")
+        while (true) {
+            try {
+                val result = withTimeoutOrNull(remainingSwitchTime()) { load() }
+                if (result == null) {
+                    Metrics.failure(FailureAt.STREAM, reason = FailureKind.TIMEOUT)
+                    report("Время ожидания потока истекло")
+                }
+                return result
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: HdRezkaPremiumRequiredException) {
+                report(error.message.orEmpty())
+                return null
+            } catch (error: Exception) {
+                Metrics.failure(FailureAt.STREAM, error)
+                if (!error.isStreamUnavailable()) {
+                    report(failure)
+                    return null
+                }
+                val decision = CompletableDeferred<Boolean>()
+                retryDecision = decision
+                val retry = try {
+                    decision.await()
+                } finally {
+                    retryDecision = null
+                }
+                if (!retry) return null
+                switchDeadline = SystemClock.elapsedRealtime() + switchTimeoutMs
             }
-            return result
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: HdRezkaPremiumRequiredException) {
-            report(error.message.orEmpty())
-        } catch (error: Exception) {
-            Metrics.failure(FailureAt.STREAM, error)
-            report(failure)
         }
-        return null
     }
 
     fun changeStream(next: HdRezkaStream) {
@@ -618,7 +640,7 @@ internal fun HdRezkaPlaybackScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
-        if (changingStream && !failed) {
+        if (changingStream && !failed && retryDecision == null) {
             AndroidView(
                 factory = { viewContext ->
                     ProgressBar(viewContext).apply {
@@ -629,6 +651,20 @@ internal fun HdRezkaPlaybackScreen(
                 },
                 modifier = Modifier.align(Alignment.Center).size(48.dp).testTag("hdrezka-playback-loading")
             )
+        }
+        retryDecision?.let { decision ->
+            Dialog(onDismissRequest = { decision.complete(false) }) {
+                val retry = remember { FocusRequester() }
+                Column(Modifier.widthIn(max = 400.dp).fillMaxWidth()
+                    .tvPanel(TvScreenColors.videoPanel).padding(TvLayout.panelPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TrackText(STREAM_UNAVAILABLE, 17, lines = 5)
+                    HomeButton("Повторить", Modifier.fillMaxWidth().height(48.dp).focusRequester(retry),
+                        primary = true) { decision.complete(true) }
+                    HomeButton("Отмена", Modifier.fillMaxWidth().height(48.dp)) { decision.complete(false) }
+                }
+                LaunchedEffect(Unit) { retry.requestFocus() }
+            }
         }
         countdown?.let { seconds ->
             fun playNext() {

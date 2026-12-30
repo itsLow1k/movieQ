@@ -72,13 +72,17 @@ object RuTrackerPagePolicy {
           if (${cloudflare.javascript()}.test(html)) problem = '$CLOUDFLARE';
           else if (${captcha.javascript()}.test(html)) problem = '$CAPTCHA';
           else if (${login.javascript()}.test(html) || ${loggedOut.javascript()}.test(doc.body ? doc.body.textContent : '')) problem = '$LOGIN';
-          var links = Array.prototype.slice.call(doc.querySelectorAll('a[href]'));
+          var links;
+          function hasLink(matches) {
+            if (!links) links = doc.querySelectorAll('a[href]');
+            return Array.prototype.some.call(links, matches);
+          }
           // DOMParser does not execute scripts on fetched pages. Read the site flag as data.
           var config = Array.prototype.filter.call(doc.querySelectorAll('head script'), function(script) {
             return /^\s*window\.BB\s*=\s*\{/.test(script.textContent);
           })[0];
           var guest = config && /\bIS_GUEST\s*:\s*(?:!!(['"])(1?)\1|(true|false))\s*[,}]/.exec(config.textContent);
-          var loggedIn = guest ? (guest[2] === '' || guest[3] === 'false') : links.some(function(link) {
+          var loggedIn = guest ? (guest[2] === '' || guest[3] === 'false') : hasLink(function(link) {
             var href = link.getAttribute('href') || '';
             if (!${logoutLink.javascript()}.test(href)) return false;
             try {
@@ -90,7 +94,7 @@ object RuTrackerPagePolicy {
           var trackerMarkup = /tracker\.php/i.test(html) && ${trackerContent.javascript()}.test(html);
           var title = (doc.title || '').toLowerCase();
           var trackerTitle = title.includes('${site.host}') || title.includes('${RuTrackerSite.DEFAULT.host}') || title.includes('${RuTrackerSite.LEGACY.host}');
-          var forumMarkup = trackerTitle && /tracker\.php/i.test(html) && links.some(function(link) {
+          var forumMarkup = trackerTitle && /tracker\.php/i.test(html) && hasLink(function(link) {
             return /(?:^|\/)viewforum\.php\?(?:[^#]*&)?f=\d+/i.test(link.getAttribute('href') || '');
           });
           // Guest sessions can render a real tracker table and set bb_session.

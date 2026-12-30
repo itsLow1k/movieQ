@@ -7,6 +7,7 @@ import okio.ByteString.Companion.decodeBase64
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.select.Selector
 
 internal data class HdRezkaTitle(
     val url: HttpUrl, val title: String, val metadata: String, val type: String, val posterUrls: List<HttpUrl> = emptyList(),
@@ -25,12 +26,19 @@ internal fun List<HdRezkaQuality>.preferredQuality(title: String?): HdRezkaQuali
     firstOrNull { !it.requiresPremium && it.title == title }
         ?: firstOrNull { !it.requiresPremium } ?: firstOrNull { it.title == title } ?: first()
 
+internal data class HdRezkaActor(val name: String, val photo: HttpUrl? = null, val profile: HttpUrl? = null)
+
+internal data class HdRezkaInlineEpisodes(val translationId: Int, val episodes: List<HdRezkaEpisode>)
+
 internal data class HdRezkaDetails(
     val title: HdRezkaTitle,
     val id: Int,
     val isSeries: Boolean,
     val translations: List<HdRezkaTranslation>,
-    val description: String = ""
+    val description: String = "",
+    val actors: List<HdRezkaActor> = emptyList(),
+    val extraPosters: List<HttpUrl> = emptyList(),
+    val inlineEpisodes: HdRezkaInlineEpisodes? = null
 )
 
 internal data class HdRezkaComment(val id: String, val author: String, val date: String, val text: String)
@@ -74,8 +82,15 @@ internal object HdRezkaParser {
 
     private val scorePattern = Regex("""(?<![\d.,])(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)(?![\d.,])""")
 
+    private val placeholderFiles = setOf("blank.gif", "spacer.gif", "loading.gif", "no-poster.png")
+    private val ratingFields = Selector.evaluatorOf("[itemprop=ratingValue], .b-post__info_rates .bold, .b-post__info_rates .num, .b-content__inline_item-rating, .rating")
+    private val cardLabel = Selector.evaluatorOf(".b-content__inline_item-link")
+    private val cardLink = Selector.evaluatorOf("a[href]")
+    private val cardImage = Selector.evaluatorOf(".b-content__inline_item-cover img, img[itemprop=image]")
+    private val cardMetadata = Selector.evaluatorOf(".b-content__inline_item-link div")
+
     fun rating(container: Element): String {
-        val fields = container.select("[itemprop=ratingValue], .b-post__info_rates .bold, .b-post__info_rates .num, .b-content__inline_item-rating, .rating")
+        val fields = container.select(ratingFields)
         for (field in fields) {
             val raw = field.attr("content").ifBlank { field.text() }
             val score = scorePattern.find(raw)?.value?.replace(',', '.') ?: continue
@@ -88,42 +103,54 @@ internal object HdRezkaParser {
         val cards = document.select("#dle-content .b-content__inline_item").ifEmpty {
             document.select(".b-content__inline_item")
         }
+        val base = document.baseUri().toHttpUrlOrNull() ?: origin
         val titles = cards.mapNotNull { card ->
-            val label = card.selectFirst(".b-content__inline_item-link")
-            val link = label?.takeIf { it.hasAttr("href") } ?: label?.selectFirst("a[href]")
+            val label = card.selectFirst(cardLabel)
+            val link = label?.takeIf { it.hasAttr("href") } ?: label?.selectFirst(cardLink)
             val name = link?.text().orEmpty().ifBlank { label?.ownText().orEmpty() }
                 .ifBlank { card.selectFirst("img[alt]")?.attr("alt").orEmpty() }
-            val address = link?.absUrl("href").orEmpty().ifBlank { card.attr("data-url") }
-            val posters = posterImages(card.selectFirst(".b-content__inline_item-cover img, img[itemprop=image]"), origin)
-            title(origin, address, name, card.selectFirst(".b-content__inline_item-link div")?.text().orEmpty(), posters)?.copy(rating = rating(card))
+            val address = link?.titleUrl(base)
+                ?: card.attr("data-url").takeIf { it.isNotBlank() }?.let(origin::resolve)
+                ?: return@mapNotNull null
+            val posters = posterImages(card.selectFirst(cardImage), origin)
+            title(origin, address, name, card.selectFirst(cardMetadata)?.text().orEmpty(), posters)?.copy(rating = rating(card))
         }
         if (cards.isNotEmpty() && titles.isEmpty()) throw IOException("HDRezka вернула карточки в неизвестном формате")
         return titles.distinctBy { it.url }
     }
 
-    fun quickTitles(document: Document, origin: HttpUrl): List<HdRezkaTitle> =
-        document.select(".b-search__live_section li a[href]").mapNotNull { link ->
+    // Resolve the original href once. Jsoup absUrl can strip userinfo before the origin check.
+    private fun Element.titleUrl(base: HttpUrl): HttpUrl? =
+        attr("href").takeIf { it.isNotBlank() }?.let(base::resolve)
+
+    fun quickTitles(document: Document, origin: HttpUrl): List<HdRezkaTitle> {
+        val base = document.baseUri().toHttpUrlOrNull() ?: origin
+        return document.select(".b-search__live_section li a[href]").mapNotNull { link ->
             val name = link.selectFirst(".enty")?.text().orEmpty().ifBlank { link.ownText() }
             val description = link.clone().apply { select(".enty, .rating").remove() }.text()
             val posters = posterImages(link.selectFirst("img"), origin)
-            title(origin, link.absUrl("href"), name, description.takeIf { it != name }.orEmpty(), posters)
+            val url = link.titleUrl(base) ?: return@mapNotNull null
+            title(origin, url, name, description.takeIf { it != name }.orEmpty(), posters)
         }.distinctBy { it.url }
+    }
 
     fun isEmptySearch(document: Document): Boolean =
         noMatches.containsMatchIn((document.getElementById("dle-content") ?: document.body()).text())
 
     fun detailPosters(document: Document, page: HttpUrl): List<HttpUrl> {
-        val images = posterImages(document.selectFirst(".b-sidecover img, img[itemprop=image]"), page)
+        val images = posterImages(document.selectFirst(".b-sidecover img") ?: document.select("img[itemprop=image]").firstOrNull {
+            it.closest("[itemprop=actor], [itemprop=actors], .person-name-item") == null
+        }, page)
         val socialImage = posterUrl(document.selectFirst("meta[property=og:image]")?.attr("content").orEmpty(), page)
         return (images + listOfNotNull(socialImage)).distinct()
-            .sortedBy { !HdRezkaSite.isSameOrigin(page, it.toString()) }
+            .sortedBy { !HdRezkaSite.isSameOrigin(page, it) }
     }
 
     private fun posterImages(image: Element?, page: HttpUrl): List<HttpUrl> {
         if (image == null) return emptyList()
         return listOf("data-src", "data-original", "src").mapNotNull { name ->
             posterUrl(image.attr(name), page)
-        }.distinct().sortedBy { !HdRezkaSite.isSameOrigin(page, it.toString()) }
+        }.distinct().sortedBy { !HdRezkaSite.isSameOrigin(page, it) }
     }
 
     private fun posterUrl(address: String, page: HttpUrl): HttpUrl? {
@@ -131,17 +158,16 @@ internal object HdRezkaParser {
         val url = page.resolve(address) ?: return null
         if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
         val file = url.pathSegments.last().lowercase()
-        if (file.isBlank() || file in setOf("blank.gif", "spacer.gif", "loading.gif", "no-poster.png")) return null
+        if (file.isBlank() || file in placeholderFiles) return null
         return if (url.isHttps || HdRezkaSite.isCleartextPoster(url)) url
             else url.newBuilder().scheme("https").build()
     }
 
     private fun title(
-        origin: HttpUrl, address: String, name: String, description: String, posters: List<HttpUrl>
+        origin: HttpUrl, url: HttpUrl, name: String, description: String, posters: List<HttpUrl>
     ): HdRezkaTitle? {
-        if (address.isBlank() || name.isBlank()) return null
-        val url = origin.resolve(address) ?: return null
-        if (!HdRezkaSite.isSameOrigin(origin, url.toString()) || titleId.find(url.pathSegments.last()) == null) return null
+        if (name.isBlank()) return null
+        if (!HdRezkaSite.isSameOrigin(origin, url) || titleId.find(url.pathSegments.last()) == null) return null
         val type = when (url.pathSegments.first()) {
             "films" -> "Фильм"
             "series" -> "Сериал"
@@ -149,7 +175,9 @@ internal object HdRezkaParser {
             "anime" -> "Аниме"
             else -> ""
         }
-        return HdRezkaTitle(url.newBuilder().query(null).fragment(null).build(), name, description, type, posters)
+        val canonical = if (url.query == null && url.fragment == null) url
+            else url.newBuilder().query(null).fragment(null).build()
+        return HdRezkaTitle(canonical, name, description, type, posters)
     }
 
     fun details(document: Document, title: HdRezkaTitle): HdRezkaDetails {
@@ -157,7 +185,8 @@ internal object HdRezkaParser {
         val id = init?.groupValues?.get(2)?.toIntOrNull()
             ?: titleId(title.url)
             ?: throw IOException("Не удалось определить ID карточки HDRezka")
-        val translations = document.select("#translators-list [data-translator_id], .b-translator__item[data-translator_id]")
+        val voices = document.select("#translators-list [data-translator_id], .b-translator__item[data-translator_id]")
+        val translations = voices
             .mapNotNull {
                 val translatorId = it.attr("data-translator_id").toIntOrNull() ?: return@mapNotNull null
                 val name = it.text().ifBlank { it.attr("title").ifBlank { "Озвучка $translatorId" } }
@@ -177,8 +206,69 @@ internal object HdRezkaParser {
             .map { it.text().ifBlank { it.attr("content") }.trim() }
             .maxByOrNull { it.length }.orEmpty()
             .ifBlank { document.selectFirst("meta[property=og:description], meta[name=description]")?.attr("content").orEmpty().trim() }
+        val inline = if (series && init != null && id == titleId(title.url)) {
+            init.groupValues[3].toIntOrNull()?.let { inlineEpisodes(document, id, it, voices) }
+        } else null
         return HdRezkaDetails(title.copy(genres = genres.ifBlank { title.genres }), id, series, translations,
-            description)
+            description, actors(document, title.url), detailPosters(document, title.url).filterNot(title.posterUrls::contains),
+            inlineEpisodes = inline)
+    }
+
+    // The page contains only the initially selected voice. Ambiguous or partial markup needs AJAX.
+    private fun inlineEpisodes(document: Document, id: Int, voice: Int, voices: List<Element>): HdRezkaInlineEpisodes? {
+        if (voices.isNotEmpty()) {
+            val active = voices.singleOrNull { it.hasClass("active") } ?: return null
+            if (active.attr("data-translator_id").toIntOrNull() != voice) return null
+        }
+        val tabs = document.select("#simple-seasons-tabs .b-simple_season__item")
+        val lists = document.getElementsByClass("b-simple_episodes__list")
+        if (tabs.isEmpty() || tabs.size != lists.size) return null
+        val episodes = mutableListOf<HdRezkaEpisode>()
+        var activeCount = 0
+        for ((index, tab) in tabs.withIndex()) {
+            val season = tab.attr("data-tab_id").toIntOrNull() ?: return null
+            val list = lists[index]
+            if (season != index + 1 || list.id() != "simple-episodes-list-$season" || list.childrenSize() == 0) return null
+            for ((offset, item) in list.children().withIndex()) {
+                if (!item.hasClass("b-simple_episode__item") || item.attr("data-id").toIntOrNull() != id ||
+                    item.attr("data-season_id").toIntOrNull() != season ||
+                    item.attr("data-episode_id").toIntOrNull() != offset + 1
+                ) return null
+                if (item.hasClass("active")) activeCount++
+                episodes.add(HdRezkaEpisode(season, offset + 1))
+            }
+        }
+        return if (activeCount == 1) HdRezkaInlineEpisodes(voice, episodes) else null
+    }
+
+    private fun actors(document: Document, page: HttpUrl): List<HdRezkaActor> {
+        val people = document.select("[itemprop=actor], [itemprop=actors]").ifEmpty {
+            document.select(".b-post__info tr").firstOrNull {
+                it.selectFirst("td, th")?.text()?.trimEnd(':', ' ') in setOf("В ролях", "Актеры", "Актёры")
+            }?.select(".person-name-item, a[href*=/person/], a[href*=/persons/]") ?: return emptyList()
+        }
+        return people.mapNotNull { person ->
+            val container = person.closest(".person-name-item") ?: person
+            val label = container.selectFirst("[itemprop=name], a[href]") ?: person
+            val name = label.text().ifBlank { label.attr("content") }.trim()
+            if (name.isBlank()) return@mapNotNull null
+            val profile = container.selectFirst("a[href]")?.attr("href")?.let(page::resolve)
+                ?.takeIf { it.pathSegments.first() in setOf("person", "persons") &&
+                    HdRezkaSite.isSameOrigin(page, it) }
+            HdRezkaActor(name, actorPhoto(container, page), profile)
+        }.distinctBy { it.name }
+    }
+
+    fun actorPhoto(container: Element, page: HttpUrl): HttpUrl? {
+        val scope = if (container is Document) container.selectFirst("[itemtype$=/Person], .b-sidecover, .b-person__photo")
+            else container
+        val image = scope?.selectFirst("img")
+        return posterImages(image, page).firstOrNull()
+            ?: scope?.selectFirst("[itemprop=image][content], [itemprop=image][href], [data-photo]")
+                ?.let { posterUrl(it.attr("data-photo").ifBlank { it.attr("content") }.ifBlank { it.attr("href") }, page) }
+            ?: if (container is Document) posterUrl(
+                container.selectFirst("meta[property=og:image]")?.attr("content").orEmpty(), page
+            ) else null
     }
 
     fun titleId(url: HttpUrl): Int? =

@@ -204,7 +204,7 @@ class StatsTest(unittest.TestCase):
             initial = b"movieq:" + bcrypt.hashpw(old.encode(), bcrypt.gensalt(4)) + b"\n"
             d.AUTH.write_bytes(initial)
             for body in (form("bad", new, new), form(old, new, old), form(old, old, old),
-                         form(old, "tiny", "tiny"), form(old, "я"*37, "я"*37)):
+                         form(old, "", ""), form(old, "   ", "   "), form(old, "я"*37, "я"*37)):
                 self.assertTrue(d.change_password(body))
                 self.assertEqual(d.AUTH.read_bytes(), initial)
             body = form(old, new, new)
@@ -218,6 +218,15 @@ class StatsTest(unittest.TestCase):
             self.assertIsNone(d.change_password(body))
             self.assertTrue(d.change_password(body))
             self.assertTrue(bcrypt.checkpw(new.encode(), d.AUTH.read_bytes().strip().split(b":")[1]))
+            self.assertNotIn("minlength=", d.PASSWORD_PAGE)
+            short = form(new, "mini", "mini")
+            result = d.app({"REQUEST_METHOD": "POST", "PATH_INFO": "/password",
+                            "CONTENT_TYPE": "application/x-www-form-urlencoded", "CONTENT_LENGTH": str(len(short)),
+                            "HTTP_ORIGIN": d.ORIGIN, "wsgi.input": BytesIO(short)},
+                           lambda status, headers: statuses.append(status))
+            self.assertEqual(statuses[-1], "200 OK")
+            self.assertIn("Пароль сохранён", b"".join(result).decode())
+            self.assertTrue(bcrypt.checkpw(b"mini", d.AUTH.read_bytes().strip().split(b":")[1]))
 
     def test_only_totals(self):
         day = date(2026, 12, 28)
@@ -249,3 +258,16 @@ class StatsTest(unittest.TestCase):
         self.assertNotIn("Другие", page)
         self.assertNotIn("Казахстан", page)
         self.assertIn(">Казахстан</span><b>1 · 14,3 %</b>", d.dashboard(day, 30).decode())
+
+    def test_activity_periods(self):
+        day = date(2026, 12, 30)
+        self.assertIn("Пока нет данных", d.dashboard(day, 7).decode())
+        for body, offset in [(b"actions:launch:2", 7), (b"actions:launch:3", 0),
+                             (b"source:HTML:5", 0), (b"source:RUTOR:3", 0),
+                             (b"actions:launch:12", 14)]:
+            self.assertTrue(d.ingest(body, day - timedelta(days=offset)))
+        page = d.dashboard(day, 7).decode()
+        self.assertIn("Запуски<strong>3</strong><small>+50,0 %", page)
+        self.assertIn("30.12 · запусков 3 · поисков 8", page)
+        self.assertEqual(page.count('class="pair"'), 7)
+        self.assertNotIn("Пока нет данных", page)

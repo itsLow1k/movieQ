@@ -38,6 +38,7 @@ internal fun HdRezkaTrackPicker(
     notice: String?,
     onTranslation: (HdRezkaTranslation) -> Unit,
     onQuality: (HdRezkaQuality) -> Unit,
+    onRetry: (() -> Unit)? = null,
     close: () -> Unit
 ) {
     var audio by remember { mutableStateOf(qualities.isEmpty()) }
@@ -90,8 +91,13 @@ internal fun HdRezkaTrackPicker(
         (if (busy) "Загружаем параметры просмотра…" else notice)?.let {
             TrackText(it, 15, color = if (busy) TvScreenColors.accent else TvScreenColors.error, lines = 3)
         }
+        if (onRetry != null) {
+            val retry = remember { FocusRequester() }
+            TitleButton("Повторить", Modifier.focusRequester(retry), primary = true, onClick = onRetry)
+            LaunchedEffect(onRetry) { retry.requestFocus() }
+        }
         TitleButton("Назад", onClick = close)
-        LaunchedEffect(Unit) { (if (audio) audioTab else qualityTab).requestFocus() }
+        LaunchedEffect(Unit) { if (onRetry == null) (if (audio) audioTab else qualityTab).requestFocus() }
     }
 }
 

@@ -8,12 +8,16 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import ru.movieq.tv.data.network.readCancellable
 import ru.movieq.tv.data.network.readLimitedBytes
@@ -23,7 +27,8 @@ import ru.movieq.tv.domain.poster.posterDigest
 
 internal class HdRezkaPosterLoader(
     private val disk: PosterCache? = null,
-    private val now: () -> Long = SystemClock::elapsedRealtime
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private var failures = 0
     private var retryAt = 0L
@@ -49,20 +54,66 @@ internal class HdRezkaPosterLoader(
         override fun sizeOf(key: HttpUrl, value: Bitmap): Int = value.byteCount
     }
     private val downloads = Semaphore(4)
-    suspend fun load(title: HdRezkaTitle, client: HdRezkaClient, allowDetailLookup: Boolean = true): Bitmap? =
-        cache.get(title.url) ?: withContext(Dispatchers.IO) {
-            downloads.withPermit {
-                cache.get(title.url)?.let { return@withPermit it }
-                val bitmap = title.posterUrls.firstNotNullOfOrNull { download(it, title.url, client) } ?: try {
-                    if (!allowDetailLookup) return@withPermit null
-                    client.detailPosters(title).filterNot(title.posterUrls::contains)
-                        .firstNotNullOfOrNull { download(it, title.url, client) }
-                } catch (_: IOException) {
-                    null
-                }
-                bitmap?.also { cache.put(title.url, it) }
-            }
+    private data class RequestKey(val url: HttpUrl, val referer: HttpUrl?, val session: HdRezkaClient?)
+    private class Flight(val result: Deferred<Bitmap?>, var readers: Int = 0)
+    private val flights = mutableMapOf<RequestKey, Flight>()
+
+    // Join before reserving a download slot. No individual row owns a shared HTTP call.
+    private suspend fun shared(key: RequestKey, cacheKey: HttpUrl, fetch: suspend () -> Bitmap?): Bitmap? {
+        currentCoroutineContext().ensureActive()
+        val flight = synchronized(flights) {
+            cache.get(cacheKey)?.let { return it }
+            flights.getOrPut(key) {
+                Flight(scope.async(start = CoroutineStart.LAZY) { fetch() })
+            }.also { it.readers++ }
         }
+        return try {
+            // Publish before removing the flight so a late arrival cannot miss both.
+            flight.result.await()?.also { if (cache.get(cacheKey) !== it) cache.put(cacheKey, it) }
+        } finally {
+            val last = synchronized(flights) {
+                if (--flight.readers == 0) flights.remove(key) else null
+            }
+            last?.result?.cancel()
+        }
+    }
+
+    suspend fun load(title: HdRezkaTitle, client: HdRezkaClient): Bitmap? =
+        cache.get(title.url) ?: title.posterUrls.firstNotNullOfOrNull {
+            image(title.url, it, title.url, client)
+        }
+
+    suspend fun loadForCard(
+        title: HdRezkaTitle, client: HdRezkaClient, extraPosters: suspend () -> List<HttpUrl>
+    ): Bitmap? {
+        load(title, client)?.let { return it }
+        // Wait for the existing details request outside the download semaphore.
+        val urls = extraPosters()
+        return if (urls.isEmpty()) null else load(title.copy(posterUrls = urls), client)
+    }
+
+    suspend fun portrait(actor: HdRezkaActor, page: HttpUrl, client: HdRezkaClient): Bitmap? {
+        val key = actor.photo ?: actor.profile ?: return null
+        cache.get(key)?.let { return it }
+        if (actor.photo != null) return image(key, actor.photo, page, client)
+        return shared(RequestKey(key, null, client), key) {
+            val photo = try {
+                downloads.withPermit { client.actorPhoto(key) }
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                null
+            } ?: return@shared null
+            image(key, photo, key, client)
+        }
+    }
+
+    private suspend fun image(cacheKey: HttpUrl, url: HttpUrl, page: HttpUrl, client: HdRezkaClient): Bitmap? {
+        val referer = client.posterReferer(url, page)
+        val key = RequestKey(url, referer, if (url.host == page.host) client else null)
+        return shared(key, cacheKey) {
+            downloads.withPermit { download(url, page, client) }
+        }
+    }
 
     private suspend fun download(url: HttpUrl, page: HttpUrl, client: HdRezkaClient): Bitmap? {
         val fallback = HdRezkaSite.cleartextPosterFallback(url)
